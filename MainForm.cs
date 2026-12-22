@@ -16,7 +16,6 @@ namespace UfeiPos
         private readonly string _configDir;
         private readonly string _urlFile;
         private readonly WebView2 _webView;
-        private readonly Panel _touchBar;
         private bool _isFullscreen = false;
 
         public MainForm(string rolePath, string appTitle)
@@ -38,71 +37,68 @@ namespace UfeiPos
             BackColor = Color.FromArgb(24, 24, 36);
             KeyPreview = true;
 
-            _webView = new WebView2
+            // Тонкая верхняя панель управления (не перекрывает ни одну кнопку интерфейса)
+            var topStrip = new Panel
             {
-                Dock = DockStyle.Fill
+                Dock = DockStyle.Top,
+                Height = 28,
+                BackColor = Color.FromArgb(20, 20, 30)
             };
 
-            _touchBar = new Panel
+            var titleLbl = new Label
             {
-                Width = 136,
-                Height = 34,
-                BackColor = Color.FromArgb(42, 42, 62),
-                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
-            };
-
-            var btnServer = new Button
-            {
-                Text = "⚙️ Адрес",
-                Width = 88,
-                Height = 30,
-                Left = 2,
-                Top = 2,
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(58, 58, 82),
+                Text = "  " + _appTitle,
+                ForeColor = Color.FromArgb(180, 180, 200),
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                Cursor = Cursors.Hand
+                AutoSize = false,
+                Width = 300,
+                Height = 28,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Dock = DockStyle.Left
             };
-            btnServer.FlatAppearance.BorderSize = 0;
-            btnServer.Click += (_, _) => ChangeServerUrl();
 
             var btnFull = new Button
             {
-                Text = "⛶",
-                Width = 40,
-                Height = 30,
-                Left = 94,
-                Top = 2,
+                Text = "⛶ Весь экран",
+                Width = 105,
+                Dock = DockStyle.Right,
                 FlatStyle = FlatStyle.Flat,
                 ForeColor = Color.White,
-                BackColor = Color.FromArgb(58, 58, 82),
-                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                BackColor = Color.FromArgb(45, 45, 65),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
                 Cursor = Cursors.Hand
             };
             btnFull.FlatAppearance.BorderSize = 0;
             btnFull.Click += (_, _) => ToggleFullscreen();
 
-            _touchBar.Controls.Add(btnServer);
-            _touchBar.Controls.Add(btnFull);
+            var btnServer = new Button
+            {
+                Text = "⚙️ Адрес сервера",
+                Width = 130,
+                Dock = DockStyle.Right,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.FromArgb(255, 213, 79),
+                BackColor = Color.FromArgb(45, 45, 65),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnServer.FlatAppearance.BorderSize = 0;
+            btnServer.Click += (_, _) => ChangeServerUrl();
+
+            topStrip.Controls.Add(titleLbl);
+            topStrip.Controls.Add(btnServer);
+            topStrip.Controls.Add(btnFull);
+
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill
+            };
 
             Controls.Add(_webView);
-            Controls.Add(_touchBar);
-            _touchBar.BringToFront();
+            Controls.Add(topStrip);
 
-            Resize += (_, _) => PositionTouchBar();
             KeyDown += MainForm_KeyDown;
-            Load += async (_, _) =>
-            {
-                PositionTouchBar();
-                await InitAsync();
-            };
-        }
-
-        private void PositionTouchBar()
-        {
-            _touchBar.Left = ClientSize.Width - _touchBar.Width - 10;
-            _touchBar.Top = ClientSize.Height - _touchBar.Height - 10;
+            Load += async (_, _) => await InitAsync();
         }
 
         private void ChangeServerUrl()
@@ -140,7 +136,6 @@ namespace UfeiPos
                 FormBorderStyle = FormBorderStyle.Sizable;
                 WindowState = FormWindowState.Normal;
             }
-            PositionTouchBar();
         }
 
         private async Task InitAsync()
@@ -155,14 +150,27 @@ namespace UfeiPos
             try
             {
                 var options = new CoreWebView2EnvironmentOptions(
-                    "--allow-running-insecure-content"
+                    "--allow-running-insecure-content --ignore-certificate-errors"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_v2_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+
+                // Автоматически переводим ссылки на картинки с http:// на https://, чтобы они грузились без блокировки
+                await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(@"
+                    const fixImgs = () => {
+                        document.querySelectorAll('img').forEach(img => {
+                            if (img.src && img.src.startsWith('http://')) {
+                                img.src = img.src.replace('http://', 'https://');
+                            }
+                        });
+                    };
+                    setInterval(fixImgs, 1500);
+                    document.addEventListener('DOMContentLoaded', fixImgs);
+                ");
 
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
                 {
