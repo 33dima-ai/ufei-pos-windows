@@ -43,7 +43,6 @@ namespace UfeiPos
                 Dock = DockStyle.Fill
             };
 
-            // Компактная сенсорная панель в правом нижнем углу (не перекрывает кнопки кассы и меню)
             _touchBar = new Panel
             {
                 Width = 136,
@@ -156,7 +155,7 @@ namespace UfeiPos
             try
             {
                 var options = new CoreWebView2EnvironmentOptions(
-                    "--allow-running-insecure-content --disable-web-security"
+                    "--allow-running-insecure-content"
                 );
                 string userDataFolder = Path.Combine(_configDir, "WebView2_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
@@ -165,7 +164,6 @@ namespace UfeiPos
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-                // Добавляем пункт «Сменить адрес сервера» и в контекстное меню (долгое нажатие пальцем)
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
                 {
                     var item = _webView.CoreWebView2.Environment.CreateContextMenuItem(
