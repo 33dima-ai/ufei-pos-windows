@@ -1,0 +1,33 @@
+name: Build Windows EXEs
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish all 5 Windows EXEs
+        run: |
+          dotnet publish UfeiPos.csproj -c Cashier -r win-x64 -o ./dist
+          dotnet publish UfeiPos.csproj -c Kitchen -r win-x64 -o ./dist
+          dotnet publish UfeiPos.csproj -c Queue   -r win-x64 -o ./dist
+          dotnet publish UfeiPos.csproj -c Courier -r win-x64 -o ./dist
+          dotnet publish UfeiPos.csproj -c Client  -r win-x64 -o ./dist
+
+      - name: Upload Windows EXEs
+        uses: actions/upload-artifact@v4
+        with:
+          name: UfeiFood-Windows-EXEs
+          path: ./dist/*.exe
