@@ -16,6 +16,7 @@ namespace UfeiPos
         private readonly string _configDir;
         private readonly string _urlFile;
         private readonly WebView2 _webView;
+        private readonly Panel _touchBar;
         private bool _isFullscreen = false;
 
         public MainForm(string rolePath, string appTitle)
@@ -41,10 +42,78 @@ namespace UfeiPos
             {
                 Dock = DockStyle.Fill
             };
-            Controls.Add(_webView);
 
+            // Компактная сенсорная панель в правом нижнем углу (не перекрывает кнопки кассы и меню)
+            _touchBar = new Panel
+            {
+                Width = 136,
+                Height = 34,
+                BackColor = Color.FromArgb(42, 42, 62),
+                Anchor = AnchorStyles.Bottom | AnchorStyles.Right
+            };
+
+            var btnServer = new Button
+            {
+                Text = "⚙️ Адрес",
+                Width = 88,
+                Height = 30,
+                Left = 2,
+                Top = 2,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(58, 58, 82),
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnServer.FlatAppearance.BorderSize = 0;
+            btnServer.Click += (_, _) => ChangeServerUrl();
+
+            var btnFull = new Button
+            {
+                Text = "⛶",
+                Width = 40,
+                Height = 30,
+                Left = 94,
+                Top = 2,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(58, 58, 82),
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
+            btnFull.FlatAppearance.BorderSize = 0;
+            btnFull.Click += (_, _) => ToggleFullscreen();
+
+            _touchBar.Controls.Add(btnServer);
+            _touchBar.Controls.Add(btnFull);
+
+            Controls.Add(_webView);
+            Controls.Add(_touchBar);
+            _touchBar.BringToFront();
+
+            Resize += (_, _) => PositionTouchBar();
             KeyDown += MainForm_KeyDown;
-            Load += async (_, _) => await InitAsync();
+            Load += async (_, _) =>
+            {
+                PositionTouchBar();
+                await InitAsync();
+            };
+        }
+
+        private void PositionTouchBar()
+        {
+            _touchBar.Left = ClientSize.Width - _touchBar.Width - 10;
+            _touchBar.Top = ClientSize.Height - _touchBar.Height - 10;
+        }
+
+        private void ChangeServerUrl()
+        {
+            string? newUrl = PromptServerUrl(GetSavedBaseUrl());
+            if (!string.IsNullOrWhiteSpace(newUrl))
+            {
+                File.WriteAllText(_urlFile, newUrl);
+                NavigateToApp(newUrl);
+            }
         }
 
         private void MainForm_KeyDown(object? sender, KeyEventArgs e)
@@ -55,12 +124,7 @@ namespace UfeiPos
             }
             else if (e.Control && e.Shift && e.KeyCode == Keys.U)
             {
-                string? newUrl = PromptServerUrl(GetSavedBaseUrl());
-                if (!string.IsNullOrWhiteSpace(newUrl))
-                {
-                    File.WriteAllText(_urlFile, newUrl);
-                    NavigateToApp(newUrl);
-                }
+                ChangeServerUrl();
             }
         }
 
@@ -77,6 +141,7 @@ namespace UfeiPos
                 FormBorderStyle = FormBorderStyle.Sizable;
                 WindowState = FormWindowState.Normal;
             }
+            PositionTouchBar();
         }
 
         private async Task InitAsync()
@@ -99,6 +164,18 @@ namespace UfeiPos
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+
+                // Добавляем пункт «Сменить адрес сервера» и в контекстное меню (долгое нажатие пальцем)
+                _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
+                {
+                    var item = _webView.CoreWebView2.Environment.CreateContextMenuItem(
+                        "⚙️ Сменить адрес сервера Ufei Food",
+                        null,
+                        CoreWebView2ContextMenuItemKind.Command
+                    );
+                    item.CustomItemSelected += (_, _) => BeginInvoke(new Action(ChangeServerUrl));
+                    args.MenuItems.Insert(0, item);
+                };
 
                 NavigateToApp(baseUrl);
             }
@@ -146,7 +223,7 @@ namespace UfeiPos
             using var prompt = new Form
             {
                 Width = 420,
-                Height = 185,
+                Height = 195,
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 Text = _appTitle + " — Настройка сервера",
                 StartPosition = FormStartPosition.CenterScreen,
@@ -169,19 +246,20 @@ namespace UfeiPos
                 Top = 48,
                 Width = 365,
                 Text = string.IsNullOrWhiteSpace(defaultUrl) ? "https://ufei.ru" : defaultUrl,
-                Font = new Font("Segoe UI", 11F)
+                Font = new Font("Segoe UI", 12F)
             };
             var okBtn = new Button
             {
                 Text = "Сохранить и войти",
-                Left = 225,
-                Width = 160,
-                Top = 95,
-                Height = 34,
+                Left = 215,
+                Width = 170,
+                Top = 98,
+                Height = 38,
                 DialogResult = DialogResult.OK,
                 BackColor = Color.FromArgb(40, 167, 69),
                 ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat
+                FlatStyle = FlatStyle.Flat,
+                Font = new Font("Segoe UI", 10F, FontStyle.Bold)
             };
 
             prompt.Controls.Add(label);
