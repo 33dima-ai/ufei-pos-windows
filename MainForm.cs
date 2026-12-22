@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Threading.Tasks;
@@ -87,18 +88,38 @@ namespace UfeiPos
                 File.WriteAllText(_urlFile, baseUrl);
             }
 
-            // Разрешаем запросы с HTTPS сайта на локальные фискальные принтеры (АТОЛ / KKMServer)
-            var options = new CoreWebView2EnvironmentOptions(
-                "--allow-running-insecure-content --disable-web-security"
-            );
-            string userDataFolder = Path.Combine(_configDir, "WebView2_" + _rolePath.Trim('/'));
-            var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+            try
+            {
+                var options = new CoreWebView2EnvironmentOptions(
+                    "--allow-running-insecure-content --disable-web-security"
+                );
+                string userDataFolder = Path.Combine(_configDir, "WebView2_" + _rolePath.Trim('/'));
+                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
-            await _webView.EnsureCoreWebView2Async(env);
-            _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-            _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+                await _webView.EnsureCoreWebView2Async(env);
+                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-            NavigateToApp(baseUrl);
+                NavigateToApp(baseUrl);
+            }
+            catch (Exception)
+            {
+                var res = MessageBox.Show(
+                    "На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.",
+                    _appTitle,
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning
+                );
+                if (res == DialogResult.OK)
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "https://microsoft.com",
+                        UseShellExecute = true
+                    });
+                }
+                Close();
+            }
         }
 
         private void NavigateToApp(string baseUrl)
