@@ -21,7 +21,9 @@ namespace UfeiPos
         private readonly string _urlFile;
         private readonly string _offlineFile;
         private readonly WebView2 _webView;
+        private readonly LocalP2pNode _p2pNode;
         private bool _isFullscreen = false;
+        private bool _isRealOnline = false;
 
         public MainForm(string rolePath, string appTitle)
         {
@@ -35,6 +37,10 @@ namespace UfeiPos
             Directory.CreateDirectory(_configDir);
             _urlFile = Path.Combine(_configDir, "server_url.txt");
             _offlineFile = Path.Combine(_configDir, "offline_" + _rolePath.Trim('/') + ".html");
+
+            bool isMaster = _rolePath == "/pos";
+            _p2pNode = new LocalP2pNode(isMaster, _configDir, GetSavedBaseUrl);
+            _p2pNode.Start();
 
             Text = _appTitle;
             Width = 1280;
@@ -103,6 +109,7 @@ namespace UfeiPos
             Controls.Add(topStrip);
 
             KeyDown += MainForm_KeyDown;
+            FormClosing += (_, _) => _p2pNode.Dispose();
             Load += async (_, _) => await InitAsync();
         }
 
@@ -118,14 +125,8 @@ namespace UfeiPos
 
         private void MainForm_KeyDown(object? sender, KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.F11)
-            {
-                ToggleFullscreen();
-            }
-            else if (e.Control && e.Shift && e.KeyCode == Keys.U)
-            {
-                ChangeServerUrl();
-            }
+            if (e.KeyCode == Keys.F11) ToggleFullscreen();
+            else if (e.Control && e.Shift && e.KeyCode == Keys.U) ChangeServerUrl();
         }
 
         private void ToggleFullscreen()
@@ -151,12 +152,14 @@ namespace UfeiPos
                 File.WriteAllText(_urlFile, baseUrl);
             }
 
+            _ = Task.Run(MonitorInternetLoopAsync);
+
             try
             {
                 var options = new CoreWebView2EnvironmentOptions(
                     "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_v6_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_p2p_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
@@ -190,6 +193,7 @@ namespace UfeiPos
 
                     if (args.IsSuccess)
                     {
+                        await InjectP2pBridgeAsync();
                         await Task.Delay(1200);
                         await CaptureAuthorizedPageAsync();
                     }
@@ -227,6 +231,88 @@ namespace UfeiPos
                 Close();
             }
         }
+        private async Task MonitorInternetLoopAsync()
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            while (!IsDisposed)
+            {
+                bool ok = false;
+                try
+                {
+                    string u = GetSavedBaseUrl().Trim().TrimEnd('/');
+                    if (!string.IsNullOrEmpty(u))
+                    {
+                        if (!u.StartsWith("http")) u = "https://" + u;
+                        var r = await http.GetAsync($"{u}/wp-json/ff-pos/v1/promotions");
+                        ok = r.IsSuccessStatusCode;
+                    }
+                }
+                catch { ok = false; }
+
+                _isRealOnline = ok;
+                string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+                try
+                {
+                    if (_webView?.CoreWebView2 != null)
+                    {
+                        BeginInvoke(new Action(async () =>
+                        {
+                            try
+                            {
+                                await _webView.ExecuteScriptAsync(
+                                    $"window.__ufeiRealOnline={ok.ToString().ToLower()};window.__ufeiP2pBase='{p2pUrl}';if(typeof updateNetBadge==='function')updateNetBadge();"
+                                );
+                            }
+                            catch { }
+                        }));
+                    }
+                }
+                catch { }
+                await Task.Delay(4000);
+            }
+        }
+
+        private async Task InjectP2pBridgeAsync()
+        {
+            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+            string onlineStr = _isRealOnline ? "true" : "false";
+            string js = $@"
+(function(){{
+    if(window.__ufeiWinP2pInstalled) return;
+    window.__ufeiWinP2pInstalled = true;
+    window.__ufeiRealOnline = {onlineStr};
+    window.__ufeiP2pBase = '{p2pUrl}';
+    const origFetch = window.fetch;
+    window.fetch = async function(resource, init){{
+        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
+        if(urlStr.indexOf('ff-pos/v1') !== -1){{
+            const p2pBase = window.__ufeiP2pBase || '';
+            let endpoint = '';
+            const idx = urlStr.indexOf('/ff-pos/v1');
+            if(idx !== -1){{
+                endpoint = '/wp-json' + urlStr.substring(idx);
+                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
+            }}
+            if(window.__ufeiRealOnline === false && p2pBase && endpoint){{
+                return origFetch(p2pBase + endpoint, init);
+            }}
+            try{{
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 2000);
+                const opts = Object.assign({{}}, init || {{}}, {{signal: ctrl.signal, cache: 'no-store'}});
+                const res = await origFetch(resource, opts);
+                clearTimeout(t);
+                if(res && res.ok) return res;
+            }}catch(err){{}}
+            if(p2pBase && endpoint){{
+                return origFetch(p2pBase + endpoint, init);
+            }}
+        }}
+        return origFetch(resource, init);
+    }};
+}})();";
+            await _webView.ExecuteScriptAsync(js);
+        }
 
         private async Task CaptureAuthorizedPageAsync()
         {
@@ -263,71 +349,24 @@ namespace UfeiPos
         private void NavigateToApp(string baseUrl)
         {
             string cleanBase = baseUrl.Trim().TrimEnd('/');
-            if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://"))
-            {
-                cleanBase = "https://" + cleanBase;
-            }
+            if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://")) cleanBase = "https://" + cleanBase;
             _webView.Source = new Uri(cleanBase + _rolePath);
         }
 
-        private string GetSavedBaseUrl()
-        {
-            if (File.Exists(_urlFile))
-            {
-                return File.ReadAllText(_urlFile).Trim();
-            }
-            return "";
-        }
+        private string GetSavedBaseUrl() => File.Exists(_urlFile) ? File.ReadAllText(_urlFile).Trim() : "";
 
         private string? PromptServerUrl(string defaultUrl)
         {
             using var prompt = new Form
             {
-                Width = 420,
-                Height = 195,
-                FormBorderStyle = FormBorderStyle.FixedDialog,
-                Text = _appTitle + " — Настройка сервера",
-                StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false,
-                MinimizeBox = false,
-                BackColor = Color.FromArgb(30, 30, 46),
-                ForeColor = Color.White
+                Width = 420, Height = 195, FormBorderStyle = FormBorderStyle.FixedDialog,
+                Text = _appTitle + " — Настройка сервера", StartPosition = FormStartPosition.CenterScreen,
+                MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(30, 30, 46), ForeColor = Color.White
             };
-
-            var label = new Label
-            {
-                Left = 20,
-                Top = 18,
-                Width = 365,
-                Text = "Введите адрес вашего сайта (например, https://ufei.ru):"
-            };
-            var textBox = new TextBox
-            {
-                Left = 20,
-                Top = 48,
-                Width = 365,
-                Text = string.IsNullOrWhiteSpace(defaultUrl) ? "https://ufei.ru" : defaultUrl,
-                Font = new Font("Segoe UI", 12F)
-            };
-            var okBtn = new Button
-            {
-                Text = "Сохранить и войти",
-                Left = 215,
-                Width = 170,
-                Top = 98,
-                Height = 38,
-                DialogResult = DialogResult.OK,
-                BackColor = Color.FromArgb(40, 167, 69),
-                ForeColor = Color.White,
-                FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 10F, FontStyle.Bold)
-            };
-
-            prompt.Controls.Add(label);
-            prompt.Controls.Add(textBox);
-            prompt.Controls.Add(okBtn);
-            prompt.AcceptButton = okBtn;
-
+            var label = new Label { Left = 20, Top = 18, Width = 365, Text = "Введите адрес вашего сайта (например, https://ufei.ru):" };
+            var textBox = new TextBox { Left = 20, Top = 48, Width = 365, Text = string.IsNullOrWhiteSpace(defaultUrl) ? "https://ufei.ru" : defaultUrl, Font = new Font("Segoe UI", 12F) };
+            var okBtn = new Button { Text = "Сохранить и войти", Left = 215, Width = 170, Top = 98, Height = 38, DialogResult = DialogResult.OK, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10F, FontStyle.Bold) };
+            prompt.Controls.Add(label); prompt.Controls.Add(textBox); prompt.Controls.Add(okBtn); prompt.AcceptButton = okBtn;
             return prompt.ShowDialog() == DialogResult.OK ? textBox.Text.Trim() : null;
         }
     }
