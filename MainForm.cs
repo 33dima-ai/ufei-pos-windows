@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net.Http;
+using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -20,7 +22,7 @@ namespace UfeiPos
         private readonly string _offlineFile;
         private readonly WebView2 _webView;
         private bool _isFullscreen = false;
-        private bool _loadedOfflineFallback = false;
+        private bool _forceOfflineServe = false;
 
         public MainForm(string rolePath, string appTitle)
         {
@@ -111,7 +113,8 @@ namespace UfeiPos
             if (!string.IsNullOrWhiteSpace(newUrl))
             {
                 File.WriteAllText(_urlFile, newUrl);
-                _ = LoadAppWithOfflineFallbackAsync(newUrl);
+                _forceOfflineServe = false;
+                NavigateToApp(newUrl);
             }
         }
 
@@ -155,21 +158,41 @@ namespace UfeiPos
                 var options = new CoreWebView2EnvironmentOptions(
                     "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_v4_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_v5_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-                // При отсутствии интернета автоматически загружаем сохранённую локальную копию
-                _webView.CoreWebView2.NavigationCompleted += (_, args) =>
+                // 1. Отдаём локальную копию под доменом https://ufei.ru, если сети нет (сохраняет единый localStorage)
+                _webView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
+                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
                 {
-                    if (!args.IsSuccess && !_loadedOfflineFallback && File.Exists(_offlineFile))
+                    if (_forceOfflineServe && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
                     {
-                        _loadedOfflineFallback = true;
-                        string offlineHtml = File.ReadAllText(_offlineFile);
-                        _webView.NavigateToString(offlineHtml);
+                        byte[] bytes = File.ReadAllBytes(_offlineFile);
+                        var ms = new MemoryStream(bytes);
+                        args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                            ms, 200, "OK", "Content-Type: text/html; charset=utf-8"
+                        );
+                    }
+                };
+
+                // 2. После успешной загрузки (и ввода пароля) сохраняем рабочий экран на диск; при ошибке сети — включаем офлайн-копию
+                _webView.CoreWebView2.NavigationCompleted += async (_, args) =>
+                {
+                    if (!args.IsSuccess && !_forceOfflineServe && File.Exists(_offlineFile))
+                    {
+                        _forceOfflineServe = true;
+                        _webView.Reload();
+                        return;
+                    }
+
+                    if (args.IsSuccess && !_forceOfflineServe)
+                    {
+                        await Task.Delay(1200);
+                        await CaptureAuthorizedPageAsync();
                     }
                 };
 
@@ -184,7 +207,7 @@ namespace UfeiPos
                     args.MenuItems.Insert(0, item);
                 };
 
-                await LoadAppWithOfflineFallbackAsync(baseUrl);
+                NavigateToApp(baseUrl);
             }
             catch (Exception)
             {
@@ -206,46 +229,47 @@ namespace UfeiPos
             }
         }
 
-        private async Task LoadAppWithOfflineFallbackAsync(string baseUrl)
+        private async Task CaptureAuthorizedPageAsync()
         {
-            _loadedOfflineFallback = false;
+            try
+            {
+                // Сохраняем страницу только если пользователь уже вошёл (не экран ввода PIN-кода)
+                string isPin = await _webView.ExecuteScriptAsync("Boolean(document.querySelector('input[name=\"ff_pin_input\"]'))");
+                if (isPin == "true") return;
+
+                string rawJson = await _webView.ExecuteScriptAsync("document.documentElement.outerHTML");
+                string? html = JsonSerializer.Deserialize<string>(rawJson);
+                if (string.IsNullOrWhiteSpace(html) || !html.Contains("Ufei")) return;
+
+                html = "<!DOCTYPE html>\n" + html;
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                var matches = Regex.Matches(html, @"<script[^>]+src=[""']([^""']+)[""'][^>]*>\s*</script>", RegexOptions.IgnoreCase);
+                foreach (Match m in matches)
+                {
+                    string src = m.Groups[1].Value;
+                    if (src.Contains("ufei-food-pos"))
+                    {
+                        try
+                        {
+                            string jsCode = await http.GetStringAsync(src);
+                            html = html.Replace(m.Value, "<script>\n" + jsCode + "\n</script>");
+                        }
+                        catch { }
+                    }
+                }
+                await File.WriteAllTextAsync(_offlineFile, html, Encoding.UTF8);
+            }
+            catch { }
+        }
+
+        private void NavigateToApp(string baseUrl)
+        {
             string cleanBase = baseUrl.Trim().TrimEnd('/');
             if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://"))
             {
                 cleanBase = "https://" + cleanBase;
             }
-            string targetUrl = cleanBase + _rolePath;
-
-            // В фоне скачиваем страницу и вшиваем в неё JS-скрипты для полноценной работы без интернета
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-                    string html = await http.GetStringAsync(targetUrl);
-                    if (!string.IsNullOrWhiteSpace(html) && html.Contains("Ufei"))
-                    {
-                        var matches = Regex.Matches(html, @"<script[^>]+src=[""']([^""']+)[""'][^>]*>\s*</script>", RegexOptions.IgnoreCase);
-                        foreach (Match m in matches)
-                        {
-                            string src = m.Groups[1].Value;
-                            if (src.Contains("ufei-food-pos"))
-                            {
-                                try
-                                {
-                                    string jsCode = await http.GetStringAsync(src);
-                                    html = html.Replace(m.Value, "<script>\n" + jsCode + "\n</script>");
-                                }
-                                catch { }
-                            }
-                        }
-                        await File.WriteAllTextAsync(_offlineFile, html);
-                    }
-                }
-                catch { }
-            });
-
-            _webView.Source = new Uri(targetUrl);
+            _webView.Source = new Uri(cleanBase + _rolePath);
         }
 
         private string GetSavedBaseUrl()
