@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net.Http;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -15,6 +16,7 @@ namespace UfeiPos
         private readonly string _appTitle;
         private readonly string _configDir;
         private readonly string _urlFile;
+        private readonly string _offlineFile;
         private readonly WebView2 _webView;
         private bool _isFullscreen = false;
 
@@ -29,6 +31,7 @@ namespace UfeiPos
             );
             Directory.CreateDirectory(_configDir);
             _urlFile = Path.Combine(_configDir, "server_url.txt");
+            _offlineFile = Path.Combine(_configDir, "offline_" + _rolePath.Trim('/') + ".html");
 
             Text = _appTitle;
             Width = 1280;
@@ -37,7 +40,6 @@ namespace UfeiPos
             BackColor = Color.FromArgb(24, 24, 36);
             KeyPreview = true;
 
-            // Тонкая верхняя панель управления (не перекрывает ни одну кнопку интерфейса)
             var topStrip = new Panel
             {
                 Dock = DockStyle.Top,
@@ -107,7 +109,7 @@ namespace UfeiPos
             if (!string.IsNullOrWhiteSpace(newUrl))
             {
                 File.WriteAllText(_urlFile, newUrl);
-                NavigateToApp(newUrl);
+                _ = LoadAppWithOfflineFallbackAsync(newUrl);
             }
         }
 
@@ -137,7 +139,6 @@ namespace UfeiPos
                 WindowState = FormWindowState.Normal;
             }
         }
-
         private async Task InitAsync()
         {
             string baseUrl = GetSavedBaseUrl();
@@ -150,27 +151,23 @@ namespace UfeiPos
             try
             {
                 var options = new CoreWebView2EnvironmentOptions(
-                    "--allow-running-insecure-content --ignore-certificate-errors"
+                    "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_v2_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_v3_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-                // Автоматически переводим ссылки на картинки с http:// на https://, чтобы они грузились без блокировки
-                await _webView.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(@"
-                    const fixImgs = () => {
-                        document.querySelectorAll('img').forEach(img => {
-                            if (img.src && img.src.startsWith('http://')) {
-                                img.src = img.src.replace('http://', 'https://');
-                            }
-                        });
-                    };
-                    setInterval(fixImgs, 1500);
-                    document.addEventListener('DOMContentLoaded', fixImgs);
-                ");
+                _webView.CoreWebView2.AddWebResourceRequestedFilter("http://*", CoreWebView2WebResourceContext.Image);
+                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
+                {
+                    if (args.Request.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        args.Request.Uri = "https://" + args.Request.Uri.Substring(7);
+                    }
+                };
 
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
                 {
@@ -183,7 +180,7 @@ namespace UfeiPos
                     args.MenuItems.Insert(0, item);
                 };
 
-                NavigateToApp(baseUrl);
+                await LoadAppWithOfflineFallbackAsync(baseUrl);
             }
             catch (Exception)
             {
@@ -205,14 +202,30 @@ namespace UfeiPos
             }
         }
 
-        private void NavigateToApp(string baseUrl)
+        private async Task LoadAppWithOfflineFallbackAsync(string baseUrl)
         {
             string cleanBase = baseUrl.Trim().TrimEnd('/');
             if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://"))
             {
                 cleanBase = "https://" + cleanBase;
             }
-            _webView.Source = new Uri(cleanBase + _rolePath);
+            string targetUrl = cleanBase + _rolePath;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                    string html = await http.GetStringAsync(targetUrl);
+                    if (!string.IsNullOrWhiteSpace(html) && html.Contains("Ufei"))
+                    {
+                        await File.WriteAllTextAsync(_offlineFile, html);
+                    }
+                }
+                catch { }
+            });
+
+            _webView.Source = new Uri(targetUrl);
         }
 
         private string GetSavedBaseUrl()
