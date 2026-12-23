@@ -22,7 +22,6 @@ namespace UfeiPos
         private readonly string _offlineFile;
         private readonly WebView2 _webView;
         private bool _isFullscreen = false;
-        private bool _forceOfflineServe = false;
 
         public MainForm(string rolePath, string appTitle)
         {
@@ -113,7 +112,6 @@ namespace UfeiPos
             if (!string.IsNullOrWhiteSpace(newUrl))
             {
                 File.WriteAllText(_urlFile, newUrl);
-                _forceOfflineServe = false;
                 NavigateToApp(newUrl);
             }
         }
@@ -158,19 +156,21 @@ namespace UfeiPos
                 var options = new CoreWebView2EnvironmentOptions(
                     "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_v5_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_v6_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-                // 1. Отдаём локальную копию под доменом https://ufei.ru, если сети нет (сохраняет единый localStorage)
+                bool serveNextFromCache = false;
+
                 _webView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
                 _webView.CoreWebView2.WebResourceRequested += (_, args) =>
                 {
-                    if (_forceOfflineServe && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
+                    if (serveNextFromCache && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
                     {
+                        serveNextFromCache = false;
                         byte[] bytes = File.ReadAllBytes(_offlineFile);
                         var ms = new MemoryStream(bytes);
                         args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
@@ -179,17 +179,16 @@ namespace UfeiPos
                     }
                 };
 
-                // 2. После успешной загрузки (и ввода пароля) сохраняем рабочий экран на диск; при ошибке сети — включаем офлайн-копию
                 _webView.CoreWebView2.NavigationCompleted += async (_, args) =>
                 {
-                    if (!args.IsSuccess && !_forceOfflineServe && File.Exists(_offlineFile))
+                    if (!args.IsSuccess && File.Exists(_offlineFile))
                     {
-                        _forceOfflineServe = true;
+                        serveNextFromCache = true;
                         _webView.Reload();
                         return;
                     }
 
-                    if (args.IsSuccess && !_forceOfflineServe)
+                    if (args.IsSuccess)
                     {
                         await Task.Delay(1200);
                         await CaptureAuthorizedPageAsync();
@@ -233,7 +232,6 @@ namespace UfeiPos
         {
             try
             {
-                // Сохраняем страницу только если пользователь уже вошёл (не экран ввода PIN-кода)
                 string isPin = await _webView.ExecuteScriptAsync("Boolean(document.querySelector('input[name=\"ff_pin_input\"]'))");
                 if (isPin == "true") return;
 
