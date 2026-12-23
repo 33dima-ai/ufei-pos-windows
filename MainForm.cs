@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net.Http;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -19,6 +20,7 @@ namespace UfeiPos
         private readonly string _offlineFile;
         private readonly WebView2 _webView;
         private bool _isFullscreen = false;
+        private bool _loadedOfflineFallback = false;
 
         public MainForm(string rolePath, string appTitle)
         {
@@ -153,19 +155,21 @@ namespace UfeiPos
                 var options = new CoreWebView2EnvironmentOptions(
                     "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
                 );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_v3_" + _rolePath.Trim('/'));
+                string userDataFolder = Path.Combine(_configDir, "WebView2_v4_" + _rolePath.Trim('/'));
                 var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
 
                 await _webView.EnsureCoreWebView2Async(env);
                 _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
                 _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
 
-                _webView.CoreWebView2.AddWebResourceRequestedFilter("http://*", CoreWebView2WebResourceContext.Image);
-                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
+                // При отсутствии интернета автоматически загружаем сохранённую локальную копию
+                _webView.CoreWebView2.NavigationCompleted += (_, args) =>
                 {
-                    if (args.Request.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase))
+                    if (!args.IsSuccess && !_loadedOfflineFallback && File.Exists(_offlineFile))
                     {
-                        args.Request.Uri = "https://" + args.Request.Uri.Substring(7);
+                        _loadedOfflineFallback = true;
+                        string offlineHtml = File.ReadAllText(_offlineFile);
+                        _webView.NavigateToString(offlineHtml);
                     }
                 };
 
@@ -204,6 +208,7 @@ namespace UfeiPos
 
         private async Task LoadAppWithOfflineFallbackAsync(string baseUrl)
         {
+            _loadedOfflineFallback = false;
             string cleanBase = baseUrl.Trim().TrimEnd('/');
             if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://"))
             {
@@ -211,14 +216,29 @@ namespace UfeiPos
             }
             string targetUrl = cleanBase + _rolePath;
 
+            // В фоне скачиваем страницу и вшиваем в неё JS-скрипты для полноценной работы без интернета
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                    using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
                     string html = await http.GetStringAsync(targetUrl);
                     if (!string.IsNullOrWhiteSpace(html) && html.Contains("Ufei"))
                     {
+                        var matches = Regex.Matches(html, @"<script[^>]+src=[""']([^""']+)[""'][^>]*>\s*</script>", RegexOptions.IgnoreCase);
+                        foreach (Match m in matches)
+                        {
+                            string src = m.Groups[1].Value;
+                            if (src.Contains("ufei-food-pos"))
+                            {
+                                try
+                                {
+                                    string jsCode = await http.GetStringAsync(src);
+                                    html = html.Replace(m.Value, "<script>\n" + jsCode + "\n</script>");
+                                }
+                                catch { }
+                            }
+                        }
                         await File.WriteAllTextAsync(_offlineFile, html);
                     }
                 }
