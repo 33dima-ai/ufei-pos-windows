@@ -375,13 +375,14 @@ namespace UfeiPos
             }
         }
 
-        private async Task DiscoverMasterLoopAsync(CancellationToken ct)
+                private async Task DiscoverMasterLoopAsync(CancellationToken ct)
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(350) };
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(800) };
             while (!ct.IsCancellationRequested)
             {
                 try
                 {
+                    var tasks = new List<Task<string?>>();
                     foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
                     {
                         if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
@@ -392,27 +393,31 @@ namespace UfeiPos
                             string prefix = $"{bytes[0]}.{bytes[1]}.{bytes[2]}.";
                             for (int i = 1; i <= 254; i++)
                             {
-                                if (ct.IsCancellationRequested) return;
                                 string candidate = $"http://{prefix}{i}:8080";
-                                try
+                                tasks.Add(Task.Run(async () =>
                                 {
-                                    var ping = await http.GetStringAsync($"{candidate}/p2p/ping", ct);
-                                    if (ping.Contains("master")) { DiscoveredMasterUrl = candidate; break; }
-                                }
-                                catch { }
+                                    try
+                                    {
+                                        var ping = await http.GetStringAsync($"{candidate}/p2p/ping", ct);
+                                        return ping.Contains("master") ? candidate : null;
+                                    }
+                                    catch { return null; }
+                                }, ct));
                             }
+                        }
+                    }
+
+                    if (tasks.Count > 0)
+                    {
+                        var results = await Task.WhenAll(tasks);
+                        var found = Array.Find(results, r => !string.IsNullOrEmpty(r));
+                        if (!string.IsNullOrEmpty(found))
+                        {
+                            DiscoveredMasterUrl = found;
                         }
                     }
                 }
                 catch { }
-                await Task.Delay(15000, ct);
+                await Task.Delay(5000, ct);
             }
         }
-
-        public void Dispose()
-        {
-            _cts.Cancel();
-            try { _listener?.Stop(); } catch { }
-        }
-    }
-}
