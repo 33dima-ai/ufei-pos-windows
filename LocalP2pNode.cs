@@ -257,7 +257,7 @@ namespace UfeiPos
 
                 _localSeq++;
                 int nextId = _localSeq;
-                int dailyNum = (DateTime.Now.Second % 99) + 1;
+                string dailyNumStr = "ОФ-" + ((_localSeq % 99) + 1);
                 string src = reqObj["source"]?.ToString() ?? "pos";
                 string status = (src == "app" || src == "site") ? "new_online" : "cooking";
                 string timeStr = DateTime.Now.ToString("HH:mm");
