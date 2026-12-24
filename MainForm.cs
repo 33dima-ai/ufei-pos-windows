@@ -200,7 +200,7 @@ namespace UfeiPos
                 };
 
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
-                {
+                {а
                     var item = _webView.CoreWebView2.Environment.CreateContextMenuItem(
                         "⚙️ Сменить адрес сервера Ufei Food",
                         null,
@@ -231,7 +231,7 @@ namespace UfeiPos
                 Close();
             }
         }
-        private async Task MonitorInternetLoopAsync()
+             private async Task MonitorInternetLoopAsync()
         {
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
             while (!IsDisposed)
