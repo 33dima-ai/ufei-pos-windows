@@ -199,42 +199,12 @@ namespace UfeiPos
                     }
                 };
 
-                _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
-                {а
-                    var item = _webView.CoreWebView2.Environment.CreateContextMenuItem(
-                        "⚙️ Сменить адрес сервера Ufei Food",
-                        null,
-                        CoreWebView2ContextMenuItemKind.Command
-                    );
-                    item.CustomItemSelected += (_, _) => BeginInvoke(new Action(ChangeServerUrl));
-                    args.MenuItems.Insert(0, item);
-                };
-
-                NavigateToApp(baseUrl);
-            }
-            catch (Exception)
-            {
-                var res = MessageBox.Show(
-                    "На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.",
-                    _appTitle,
-                    MessageBoxButtons.OKCancel,
-                    MessageBoxIcon.Warning
-                );
-                if (res == DialogResult.OK)
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "https://microsoft.com",
-                        UseShellExecute = true
-                    });
-                }
-                Close();
-            }
-        }
-                    private async Task MonitorInternetLoopAsync()
+        private async Task MonitorInternetLoopAsync()
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) UfeiFoodPOS/1.0");
+            using var http = new HttpClient();
+            http.Timeout = TimeSpan.FromSeconds(4);
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS/1.0");
+
             while (!IsDisposed)
             {
                 bool ok = false;
@@ -243,6 +213,40 @@ namespace UfeiPos
                     string u = GetSavedBaseUrl().Trim().TrimEnd('/');
                     if (!string.IsNullOrEmpty(u))
                     {
+                        if (!u.StartsWith("http")) u = "https://" + u;
+                        var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu");
+                        ok = r.IsSuccessStatusCode;
+                    }
+                }
+                catch
+                {
+                    ok = false;
+                }
+
+                _isRealOnline = ok;
+                string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+                try
+                {
+                    if (_webView?.CoreWebView2 != null)
+                    {
+                        BeginInvoke(new Action(async () =>
+                        {
+                            try
+                            {
+                                string flag = ok ? "true" : "false";
+                                await _webView.ExecuteScriptAsync(
+                                    "window.__ufeiRealOnline=" + flag + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();"
+                                );
+                            }
+                            catch { }
+                        }));
+                    }
+                }
+                catch { }
+                await Task.Delay(4000);
+            }
+        }
+
                         if (!u.StartsWith("http")) u = "https://" + u;
                         var r = await http.GetAsync($"{u}/wp-json/ff-pos/v1/menu");
                         ok = r.IsSuccessStatusCode;
