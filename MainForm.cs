@@ -231,9 +231,10 @@ namespace UfeiPos
                 Close();
             }
         }
-             private async Task MonitorInternetLoopAsync()
+                    private async Task MonitorInternetLoopAsync()
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) UfeiFoodPOS/1.0");
             while (!IsDisposed)
             {
                 bool ok = false;
@@ -243,11 +244,12 @@ namespace UfeiPos
                     if (!string.IsNullOrEmpty(u))
                     {
                         if (!u.StartsWith("http")) u = "https://" + u;
-                        var r = await http.GetAsync($"{u}/wp-json/ff-pos/v1/promotions");
+                        var r = await http.GetAsync($"{u}/wp-json/ff-pos/v1/menu");
                         ok = r.IsSuccessStatusCode;
                     }
                 }
                 catch { ok = false; }
+
 
                 _isRealOnline = ok;
                 string p2pUrl = _p2pNode.DiscoveredMasterUrl;
