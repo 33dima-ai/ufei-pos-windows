@@ -1,373 +1,418 @@
 using System;
-using System.Diagnostics;
-using System.Drawing;
+using System.Collections.Generic;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
+using System.Text.Json.Nodes;
+using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
 
 namespace UfeiPos
 {
-    public class MainForm : Form
+    public class LocalP2pNode : IDisposable
     {
-        private readonly string _rolePath;
-        private readonly string _appTitle;
+        private readonly bool _isMaster;
         private readonly string _configDir;
-        private readonly string _urlFile;
-        private readonly string _offlineFile;
-        private readonly WebView2 _webView;
-        private readonly LocalP2pNode _p2pNode;
-        private bool _isFullscreen = false;
-        private bool _isRealOnline = false;
+        private readonly string _ordersFile;
+        private readonly string _menuFile;
+        private readonly Func<string> _getRemoteUrl;
+        private readonly CancellationTokenSource _cts = new();
+        private HttpListener? _listener;
+        private readonly List<JsonObject> _chatMessages = new();
+        private readonly object _lock = new();
+        private int _localSeq = 5000;
 
-        public MainForm(string rolePath, string appTitle)
+        public string DiscoveredMasterUrl { get; private set; } = "";
+
+        public LocalP2pNode(bool isMaster, string configDir, Func<string> getRemoteUrl)
         {
-            _rolePath = rolePath;
-            _appTitle = appTitle;
-
-            _configDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "UfeiFoodPOS"
-            );
-            Directory.CreateDirectory(_configDir);
-            _urlFile = Path.Combine(_configDir, "server_url.txt");
-            _offlineFile = Path.Combine(_configDir, "offline_" + _rolePath.Trim('/') + ".html");
-
-            bool isMaster = _rolePath == "/pos";
-            _p2pNode = new LocalP2pNode(isMaster, _configDir, GetSavedBaseUrl);
-            _p2pNode.Start();
-
-            Text = _appTitle;
-            Width = 1280;
-            Height = 800;
-            StartPosition = FormStartPosition.CenterScreen;
-            BackColor = Color.FromArgb(24, 24, 36);
-            KeyPreview = true;
-
-            var topStrip = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 28,
-                BackColor = Color.FromArgb(20, 20, 30)
-            };
-
-            var titleLbl = new Label
-            {
-                Text = "  " + _appTitle,
-                ForeColor = Color.FromArgb(180, 180, 200),
-                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
-                AutoSize = false,
-                Width = 300,
-                Height = 28,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Dock = DockStyle.Left
-            };
-
-            var btnFull = new Button
-            {
-                Text = "⛶ Весь экран",
-                Width = 105,
-                Dock = DockStyle.Right,
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.White,
-                BackColor = Color.FromArgb(45, 45, 65),
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            btnFull.FlatAppearance.BorderSize = 0;
-            btnFull.Click += (_, _) => ToggleFullscreen();
-
-            var btnServer = new Button
-            {
-                Text = "⚙️ Адрес сервера",
-                Width = 130,
-                Dock = DockStyle.Right,
-                FlatStyle = FlatStyle.Flat,
-                ForeColor = Color.FromArgb(255, 213, 79),
-                BackColor = Color.FromArgb(45, 45, 65),
-                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
-                Cursor = Cursors.Hand
-            };
-            btnServer.FlatAppearance.BorderSize = 0;
-            btnServer.Click += (_, _) => ChangeServerUrl();
-
-            topStrip.Controls.Add(titleLbl);
-            topStrip.Controls.Add(btnServer);
-            topStrip.Controls.Add(btnFull);
-
-            _webView = new WebView2
-            {
-                Dock = DockStyle.Fill
-            };
-
-            Controls.Add(_webView);
-            Controls.Add(topStrip);
-
-            KeyDown += MainForm_KeyDown;
-            FormClosing += (_, _) => _p2pNode.Dispose();
-            Load += async (_, _) => await InitAsync();
+            _isMaster = isMaster;
+            _configDir = configDir;
+            _getRemoteUrl = getRemoteUrl;
+            _ordersFile = Path.Combine(_configDir, "p2p_orders.json");
+            _menuFile = Path.Combine(_configDir, "p2p_menu.json");
+            if (_isMaster) DiscoveredMasterUrl = "http://127.0.0.1:8080";
         }
 
-        private void ChangeServerUrl()
+        public void Start()
         {
-            string? newUrl = PromptServerUrl(GetSavedBaseUrl());
-            if (!string.IsNullOrWhiteSpace(newUrl))
+            if (_isMaster)
             {
-                File.WriteAllText(_urlFile, newUrl);
-                NavigateToApp(newUrl);
-            }
-        }
-
-        private void MainForm_KeyDown(object? sender, KeyEventArgs e)
-        {
-            if (e.KeyCode == Keys.F11) ToggleFullscreen();
-            else if (e.Control && e.Shift && e.KeyCode == Keys.U) ChangeServerUrl();
-        }
-
-        private void ToggleFullscreen()
-        {
-            _isFullscreen = !_isFullscreen;
-            if (_isFullscreen)
-            {
-                FormBorderStyle = FormBorderStyle.None;
-                WindowState = FormWindowState.Maximized;
+                StartMasterHttpServer(8080);
+                _ = Task.Run(() => SyncLoopAsync(_cts.Token));
             }
             else
             {
-                FormBorderStyle = FormBorderStyle.Sizable;
-                WindowState = FormWindowState.Normal;
+                _ = Task.Run(() => DiscoverMasterLoopAsync(_cts.Token));
             }
         }
-        private async Task InitAsync()
+
+        private void StartMasterHttpServer(int port)
         {
-            string baseUrl = GetSavedBaseUrl();
-            if (string.IsNullOrWhiteSpace(baseUrl))
-            {
-                baseUrl = PromptServerUrl("https://ufei.ru") ?? "https://ufei.ru";
-                File.WriteAllText(_urlFile, baseUrl);
-            }
-
-            _ = Task.Run(MonitorInternetLoopAsync);
-
             try
             {
-                var options = new CoreWebView2EnvironmentOptions(
-                    "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
-                );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_p2p_" + _rolePath.Trim('/'));
-                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-
-                await _webView.EnsureCoreWebView2Async(env);
-                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-
-                bool serveNextFromCache = false;
-
-                _webView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
-                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
-                {
-                    if (serveNextFromCache && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
-                    {
-                        serveNextFromCache = false;
-                        byte[] bytes = File.ReadAllBytes(_offlineFile);
-                        var ms = new MemoryStream(bytes);
-                        args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
-                            ms, 200, "OK", "Content-Type: text/html; charset=utf-8"
-                        );
-                    }
-                };
-
-                _webView.CoreWebView2.NavigationCompleted += async (_, args) =>
-                {
-                    if (!args.IsSuccess && File.Exists(_offlineFile))
-                    {
-                        serveNextFromCache = true;
-                        _webView.Reload();
-                        return;
-                    }
-
-                    if (args.IsSuccess)
-                    {
-                        await InjectP2pBridgeAsync();
-                        await Task.Delay(1200);
-                        await CaptureAuthorizedPageAsync();
-                    }
-                };
-
-                _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
-                {
-                    var item = _webView.CoreWebView2.Environment.CreateContextMenuItem(
-                        "⚙️ Сменить адрес сервера Ufei Food",
-                        null,
-                        CoreWebView2ContextMenuItemKind.Command
-                    );
-                    item.CustomItemSelected += (_, _) => BeginInvoke(new Action(ChangeServerUrl));
-                    args.MenuItems.Insert(0, item);
-                };
-
-                NavigateToApp(baseUrl);
+                _listener = new HttpListener();
+                _listener.Prefixes.Add($"http://+:{port}/");
+                _listener.Start();
+                _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
             }
-            catch (Exception)
+            catch
             {
-                var res = MessageBox.Show(
-                    "На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.",
-                    _appTitle,
-                    MessageBoxButtons.OKCancel,
-                    MessageBoxIcon.Warning
-                );
-                if (res == DialogResult.OK)
+                try
                 {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "https://microsoft.com",
-                        UseShellExecute = true
-                    });
+                    _listener = new HttpListener();
+                    _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+                    _listener.Start();
+                    _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
                 }
-                Close();
+                catch { }
             }
         }
-        private async Task MonitorInternetLoopAsync()
+
+        private async Task AcceptLoopAsync(CancellationToken ct)
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-            while (!IsDisposed)
+            while (!ct.IsCancellationRequested && _listener != null && _listener.IsListening)
             {
-                bool ok = false;
                 try
                 {
-                    string u = GetSavedBaseUrl().Trim().TrimEnd('/');
-                    if (!string.IsNullOrEmpty(u))
+                    var ctx = await _listener.GetContextAsync();
+                    _ = Task.Run(() => HandleRequestAsync(ctx), ct);
+                }
+                catch { break; }
+            }
+        }
+        private async Task HandleRequestAsync(HttpListenerContext ctx)
+        {
+            var req = ctx.Request;
+            var resp = ctx.Response;
+            resp.AddHeader("Access-Control-Allow-Origin", "*");
+            resp.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+            resp.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+
+            if (req.HttpMethod == "OPTIONS")
+            {
+                resp.StatusCode = 200;
+                resp.Close();
+                return;
+            }
+
+            string path = req.Url?.AbsolutePath ?? "";
+            string body = "";
+            if (req.HasEntityBody)
+            {
+                using var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
+                body = await reader.ReadToEndAsync();
+            }
+
+            string jsonOut = "{\"ok\":true}";
+            try
+            {
+                if (path.EndsWith("/p2p/ping"))
+                {
+                    jsonOut = "{\"ok\":true,\"role\":\"master\"}";
+                }
+                else if (path.EndsWith("/p2p/chat") || path.EndsWith("/ff-pos/v1/chat"))
+                {
+                    lock (_lock)
                     {
-                        if (!u.StartsWith("http")) u = "https://" + u;
-                        var r = await http.GetAsync($"{u}/wp-json/ff-pos/v1/promotions");
-                        ok = r.IsSuccessStatusCode;
+                        if (req.HttpMethod == "POST" && !string.IsNullOrWhiteSpace(body))
+                        {
+                            var obj = JsonNode.Parse(body)?.AsObject();
+                            string text = obj?["text"]?.ToString().Trim() ?? "";
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                _chatMessages.Add(new JsonObject
+                                {
+                                    ["id"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                    ["sender"] = obj?["sender"]?.ToString() ?? "Касса",
+                                    ["text"] = text,
+                                    ["time"] = DateTime.Now.ToString("HH:mm")
+                                });
+                                if (_chatMessages.Count > 50) _chatMessages.RemoveAt(0);
+                            }
+                            jsonOut = "{\"ok\":true}";
+                        }
+                        else
+                        {
+                            var arr = new JsonArray();
+                            foreach (var m in _chatMessages) arr.Add(JsonNode.Parse(m.ToJsonString()));
+                            jsonOut = arr.ToJsonString();
+                        }
                     }
                 }
-                catch { ok = false; }
+                else if (path.EndsWith("/ff-pos/v1/menu"))
+                {
+                    jsonOut = File.Exists(_menuFile) ? await File.ReadAllTextAsync(_menuFile) : "[]";
+                }
+                else if (path.EndsWith("/ff-pos/v1/promotions"))
+                {
+                    jsonOut = "[]";
+                }
+                else if (path.EndsWith("/ff-pos/v1/kitchen/orders") || path.EndsWith("/ff-pos/v1/kitchen"))
+                {
+                    var all = LoadOrders();
+                    var active = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is not JsonObject o) continue;
+                        string st = o["status"]?.ToString() ?? "";
+                        if (st == "new_online" || st == "cooking" || st == "ready")
+                            active.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    var resObj = new JsonObject { ["orders"] = active, ["recipes"] = new JsonObject() };
+                    jsonOut = resObj.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/public-queue"))
+                {
+                    var all = LoadOrders();
+                    var q = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is not JsonObject o) continue;
+                        string st = o["status"]?.ToString() ?? "";
+                        if (st == "cooking" || st == "ready" || st == "delivering")
+                            q.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    jsonOut = q.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/online-orders"))
+                {
+                    var all = LoadOrders();
+                    var onl = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is JsonObject o && (o["status"]?.ToString() ?? "") == "new_online")
+                            onl.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    jsonOut = onl.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/history"))
+                {
+                    var all = LoadOrders();
+                    var rev = new JsonArray();
+                    for (int i = all.Count - 1; i >= 0; i--)
+                        if (all[i] != null) rev.Add(JsonNode.Parse(all[i]!.ToJsonString()));
+                    jsonOut = rev.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/checkout") && req.HttpMethod == "POST")
+                {
+                    jsonOut = HandleLocalCheckout(body);
+                }
+                else if (path.EndsWith("/ff-pos/v1/kitchen/status") && req.HttpMethod == "POST")
+                {
+                    var obj = JsonNode.Parse(body)?.AsObject();
+                    int oid = obj?["order_id"]?.GetValue<int>() ?? 0;
+                    string newSt = obj?["status"]?.ToString() ?? "";
+                    lock (_lock)
+                    {
+                        var all = LoadOrders();
+                        foreach (var item in all)
+                        {
+                            if (item is JsonObject o && (o["id"]?.GetValue<int>() ?? 0) == oid && !string.IsNullOrEmpty(newSt))
+                            {
+                                o["status"] = newSt;
+                                o["status_dirty"] = true;
+                            }
+                        }
+                        SaveOrders(all);
+                    }
+                    jsonOut = "{\"ok\":true}";
+                }
+            }
+            catch { }
 
-                _isRealOnline = ok;
-                string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+            byte[] outBytes = Encoding.UTF8.GetBytes(jsonOut);
+            resp.ContentType = "application/json; charset=utf-8";
+            resp.StatusCode = 200;
+            resp.ContentLength64 = outBytes.Length;
+            await resp.OutputStream.WriteAsync(outBytes);
+            resp.Close();
+        }
+        private string HandleLocalCheckout(string body)
+        {
+            var reqObj = JsonNode.Parse(body)?.AsObject() ?? new JsonObject();
+            int existingId = reqObj["existing_order_id"]?.GetValue<int>() ?? 0;
+            lock (_lock)
+            {
+                var list = LoadOrders();
+                if (existingId > 0)
+                {
+                    double foundTotal = 0;
+                    foreach (var item in list)
+                    {
+                        if (item is JsonObject o && (o["id"]?.GetValue<int>() ?? 0) == existingId)
+                        {
+                            foundTotal = o["total"]?.GetValue<double>() ?? 0;
+                            o["status"] = "done";
+                            o["paid_at_pos"] = true;
+                            o["synced"] = false;
+                        }
+                    }
+                    SaveOrders(list);
+                    return $"{{\"ok\":true,\"order_id\":{existingId},\"daily_num\":{existingId},\"total\":{foundTotal}}}";
+                }
+
+                _localSeq++;
+                int nextId = _localSeq;
+                int dailyNum = (DateTime.Now.Second % 99) + 1;
+                string src = reqObj["source"]?.ToString() ?? "pos";
+                string status = (src == "app" || src == "site") ? "new_online" : "cooking";
+                string timeStr = DateTime.Now.ToString("HH:mm");
+
+                var items = reqObj["items"]?.AsArray() ?? new JsonArray();
+                double total = 0;
+                var parts = new List<string>();
+                foreach (var itNode in items)
+                {
+                    if (itNode is not JsonObject it) continue;
+                    int q = it["qty"]?.GetValue<int>() ?? 1;
+                    double pr = it["price"]?.GetValue<double>() ?? 0;
+                    total += pr * q;
+                    parts.Add($"{it["name"]?.ToString() ?? "Блюдо"} ×{q}");
+                }
+                double disc = reqObj["discount_sum"]?.GetValue<double>() ?? 0;
+                total = Math.Max(0, total - disc);
+
+                var record = new JsonObject
+                {
+                    ["id"] = nextId,
+                    ["daily_num"] = dailyNum,
+                    ["status"] = status,
+                    ["source"] = src,
+                    ["total"] = total,
+                    ["discount"] = disc,
+                    ["created_at"] = timeStr,
+                    ["time"] = timeStr,
+                    ["customer_name"] = reqObj["customer_name"]?.ToString() ?? "Гость",
+                    ["customer_phone"] = reqObj["customer_phone"]?.ToString() ?? "",
+                    ["items"] = JsonNode.Parse(items.ToJsonString()),
+                    ["items_text"] = string.Join(", ", parts),
+                    ["raw_payload"] = JsonNode.Parse(reqObj.ToJsonString()),
+                    ["synced"] = false
+                };
+
+                list.Add(record);
+                SaveOrders(list);
+                return $"{{\"ok\":true,\"order_id\":{nextId},\"daily_num\":{dailyNum},\"total\":{total}}}";
+            }
+        }
+
+        private JsonArray LoadOrders()
+        {
+            if (!File.Exists(_ordersFile)) return new JsonArray();
+            try { return JsonNode.Parse(File.ReadAllText(_ordersFile))?.AsArray() ?? new JsonArray(); }
+            catch { return new JsonArray(); }
+        }
+
+        private void SaveOrders(JsonArray arr) => File.WriteAllText(_ordersFile, arr.ToJsonString());
+
+        private async Task SyncLoopAsync(CancellationToken ct)
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            while (!ct.IsCancellationRequested)
+            {
                 try
                 {
-                    if (_webView?.CoreWebView2 != null)
+                    string baseUrl = _getRemoteUrl().Trim().TrimEnd('/');
+                    if (!string.IsNullOrEmpty(baseUrl))
                     {
-                        BeginInvoke(new Action(async () =>
+                        var menuResp = await http.GetStringAsync($"{baseUrl}/wp-json/ff-pos/v1/menu", ct);
+                        if (menuResp.StartsWith("[")) await File.WriteAllTextAsync(_menuFile, menuResp, ct);
+
+                        JsonArray list;
+                        lock (_lock) { list = LoadOrders(); }
+                        bool changed = false;
+
+                        foreach (var item in list)
                         {
-                            try
+                            if (item is not JsonObject ord) continue;
+                            bool synced = ord["synced"]?.GetValue<bool>() ?? true;
+                            if (!synced && ord["raw_payload"] != null)
                             {
-                                await _webView.ExecuteScriptAsync(
-                                    $"window.__ufeiRealOnline={ok.ToString().ToLower()};window.__ufeiP2pBase='{p2pUrl}';if(typeof updateNetBadge==='function')updateNetBadge();"
-                                );
+                                var content = new StringContent(ord["raw_payload"]!.ToJsonString(), Encoding.UTF8, "application/json");
+                                var r = await http.PostAsync($"{baseUrl}/wp-json/ff-pos/v1/checkout", content, ct);
+                                if (r.IsSuccessStatusCode) { ord["synced"] = true; changed = true; }
                             }
-                            catch { }
-                        }));
+                            if (ord["status_dirty"]?.GetValue<bool>() ?? false)
+                            {
+                                var stObj = new JsonObject
+                                {
+                                    ["order_id"] = ord["id"]?.GetValue<int>() ?? 0,
+                                    ["status"] = ord["status"]?.ToString() ?? ""
+                                };
+                                var content = new StringContent(stObj.ToJsonString(), Encoding.UTF8, "application/json");
+                                var r = await http.PostAsync($"{baseUrl}/wp-json/ff-pos/v1/kitchen/status", content, ct);
+                                if (r.IsSuccessStatusCode) { ord["status_dirty"] = false; changed = true; }
+                            }
+                        }
+                        if (changed) { lock (_lock) { SaveOrders(list); } }
+
+                        var kStr = await http.GetStringAsync($"{baseUrl}/wp-json/ff-pos/v1/kitchen/orders", ct);
+                        var kObj = JsonNode.Parse(kStr)?.AsObject();
+                        var remoteOrders = kObj?["orders"]?.AsArray() ?? new JsonArray();
+                        lock (_lock)
+                        {
+                            var cur = LoadOrders();
+                            var merged = new JsonArray();
+                            foreach (var loc in cur)
+                            {
+                                if (loc is JsonObject lo && (!(lo["synced"]?.GetValue<bool>() ?? true) || (lo["status_dirty"]?.GetValue<bool>() ?? false)))
+                                    merged.Add(JsonNode.Parse(lo.ToJsonString()));
+                            }
+                            foreach (var ro in remoteOrders)
+                            {
+                                if (ro is JsonObject rItem) { rItem["synced"] = true; merged.Add(JsonNode.Parse(rItem.ToJsonString())); }
+                            }
+                            SaveOrders(merged);
+                        }
                     }
                 }
                 catch { }
-                await Task.Delay(4000);
+                await Task.Delay(10000, ct);
             }
         }
 
-        private async Task InjectP2pBridgeAsync()
+        private async Task DiscoverMasterLoopAsync(CancellationToken ct)
         {
-            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
-            string onlineStr = _isRealOnline ? "true" : "false";
-            string js = $@"
-(function(){{
-    if(window.__ufeiWinP2pInstalled) return;
-    window.__ufeiWinP2pInstalled = true;
-    window.__ufeiRealOnline = {onlineStr};
-    window.__ufeiP2pBase = '{p2pUrl}';
-    const origFetch = window.fetch;
-    window.fetch = async function(resource, init){{
-        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
-        if(urlStr.indexOf('ff-pos/v1') !== -1){{
-            const p2pBase = window.__ufeiP2pBase || '';
-            let endpoint = '';
-            const idx = urlStr.indexOf('/ff-pos/v1');
-            if(idx !== -1){{
-                endpoint = '/wp-json' + urlStr.substring(idx);
-                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
-            }}
-            if(window.__ufeiRealOnline === false && p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-            try{{
-                const ctrl = new AbortController();
-                const t = setTimeout(() => ctrl.abort(), 2000);
-                const opts = Object.assign({{}}, init || {{}}, {{signal: ctrl.signal, cache: 'no-store'}});
-                const res = await origFetch(resource, opts);
-                clearTimeout(t);
-                if(res && res.ok) return res;
-            }}catch(err){{}}
-            if(p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-        }}
-        return origFetch(resource, init);
-    }};
-}})();";
-            await _webView.ExecuteScriptAsync(js);
-        }
-
-        private async Task CaptureAuthorizedPageAsync()
-        {
-            try
+            using var http = new HttpClient { Timeout = TimeSpan.FromMilliseconds(350) };
+            while (!ct.IsCancellationRequested)
             {
-                string isPin = await _webView.ExecuteScriptAsync("Boolean(document.querySelector('input[name=\"ff_pin_input\"]'))");
-                if (isPin == "true") return;
-
-                string rawJson = await _webView.ExecuteScriptAsync("document.documentElement.outerHTML");
-                string? html = JsonSerializer.Deserialize<string>(rawJson);
-                if (string.IsNullOrWhiteSpace(html) || !html.Contains("Ufei")) return;
-
-                html = "<!DOCTYPE html>\n" + html;
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-                var matches = Regex.Matches(html, @"<script[^>]+src=[""']([^""']+)[""'][^>]*>\s*</script>", RegexOptions.IgnoreCase);
-                foreach (Match m in matches)
+                try
                 {
-                    string src = m.Groups[1].Value;
-                    if (src.Contains("ufei-food-pos"))
+                    foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
                     {
-                        try
+                        if (ni.OperationalStatus != OperationalStatus.Up || ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+                        foreach (var ua in ni.GetIPProperties().UnicastAddresses)
                         {
-                            string jsCode = await http.GetStringAsync(src);
-                            html = html.Replace(m.Value, "<script>\n" + jsCode + "\n</script>");
+                            if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
+                            byte[] bytes = ua.Address.GetAddressBytes();
+                            string prefix = $"{bytes[0]}.{bytes[1]}.{bytes[2]}.";
+                            for (int i = 1; i <= 254; i++)
+                            {
+                                if (ct.IsCancellationRequested) return;
+                                string candidate = $"http://{prefix}{i}:8080";
+                                try
+                                {
+                                    var ping = await http.GetStringAsync($"{candidate}/p2p/ping", ct);
+                                    if (ping.Contains("master")) { DiscoveredMasterUrl = candidate; break; }
+                                }
+                                catch { }
+                            }
                         }
-                        catch { }
                     }
                 }
-                await File.WriteAllTextAsync(_offlineFile, html, Encoding.UTF8);
+                catch { }
+                await Task.Delay(15000, ct);
             }
-            catch { }
         }
 
-        private void NavigateToApp(string baseUrl)
+        public void Dispose()
         {
-            string cleanBase = baseUrl.Trim().TrimEnd('/');
-            if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://")) cleanBase = "https://" + cleanBase;
-            _webView.Source = new Uri(cleanBase + _rolePath);
-        }
-
-        private string GetSavedBaseUrl() => File.Exists(_urlFile) ? File.ReadAllText(_urlFile).Trim() : "";
-
-        private string? PromptServerUrl(string defaultUrl)
-        {
-            using var prompt = new Form
-            {
-                Width = 420, Height = 195, FormBorderStyle = FormBorderStyle.FixedDialog,
-                Text = _appTitle + " — Настройка сервера", StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(30, 30, 46), ForeColor = Color.White
-            };
-            var label = new Label { Left = 20, Top = 18, Width = 365, Text = "Введите адрес вашего сайта (например, https://ufei.ru):" };
-            var textBox = new TextBox { Left = 20, Top = 48, Width = 365, Text = string.IsNullOrWhiteSpace(defaultUrl) ? "https://ufei.ru" : defaultUrl, Font = new Font("Segoe UI", 12F) };
-            var okBtn = new Button { Text = "Сохранить и войти", Left = 215, Width = 170, Top = 98, Height = 38, DialogResult = DialogResult.OK, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10F, FontStyle.Bold) };
-            prompt.Controls.Add(label); prompt.Controls.Add(textBox); prompt.Controls.Add(okBtn); prompt.AcceptButton = okBtn;
-            return prompt.ShowDialog() == DialogResult.OK ? textBox.Text.Trim() : null;
+            _cts.Cancel();
+            try { _listener?.Stop(); } catch { }
         }
     }
 }
