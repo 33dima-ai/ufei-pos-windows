@@ -420,4 +420,5 @@ namespace UfeiPos
                 catch { }
                 await Task.Delay(5000, ct);
             }
-        }
+    }
+}
