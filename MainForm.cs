@@ -232,28 +232,34 @@ namespace UfeiPos
             }
         }
 
-        private async Task MonitorInternetLoopAsync()
+                private async Task MonitorInternetLoopAsync()
         {
-            using var http = new HttpClient();
-            http.Timeout = TimeSpan.FromSeconds(4);
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
+            using var http = new HttpClient(handler);
+            http.Timeout = TimeSpan.FromMilliseconds(2200);
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS/1.0");
+            http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
 
             while (!IsDisposed)
             {
                 bool ok = false;
-                try
+                if (System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
                 {
-                    string u = GetSavedBaseUrl().Trim().TrimEnd('/');
-                    if (!string.IsNullOrEmpty(u))
+                    try
                     {
-                        if (!u.StartsWith("http")) u = "https://" + u;
-                        var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu");
-                        ok = r.IsSuccessStatusCode;
+                        string u = GetSavedBaseUrl().Trim().TrimEnd('/');
+                        if (!string.IsNullOrEmpty(u))
+                        {
+                            if (!u.StartsWith("http")) u = "https://" + u;
+                            long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu?ping=" + ts);
+                            ok = r.IsSuccessStatusCode;
+                        }
                     }
-                }
-                catch
-                {
-                    ok = false;
+                    catch
+                    {
+                        ok = false;
+                    }
                 }
 
                 _isRealOnline = ok;
@@ -268,7 +274,7 @@ namespace UfeiPos
                             {
                                 string flag = ok ? "true" : "false";
                                 await _webView.ExecuteScriptAsync(
-                                    "window.__ufeiRealOnline=" + flag + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();"
+                                    "window.__ufeiRealOnline=" + flag + ";window.__ufeiApiFailed=" + (!ok ? "true" : "false") + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();"
                                 );
                             }
                             catch { }
@@ -276,9 +282,10 @@ namespace UfeiPos
                     }
                 }
                 catch { }
-                await Task.Delay(4000);
+                await Task.Delay(1500);
             }
         }
+
         private async Task InjectP2pBridgeAsync()
         {
             string p2pUrl = _p2pNode.DiscoveredMasterUrl;
