@@ -279,7 +279,7 @@ namespace UfeiPos
                 var record = new JsonObject
                 {
                     ["id"] = nextId,
-                    ["dailyNumStr"] = dailyNum,
+                    ["daily_num"] = dailyNumStr,
                     ["status"] = status,
                     ["source"] = src,
                     ["total"] = total,
