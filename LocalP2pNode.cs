@@ -279,7 +279,7 @@ namespace UfeiPos
                 var record = new JsonObject
                 {
                     ["id"] = nextId,
-                    ["daily_num"] = dailyNum,
+                    ["dailyNumStr"] = dailyNum,
                     ["status"] = status,
                     ["source"] = src,
                     ["total"] = total,
@@ -296,7 +296,7 @@ namespace UfeiPos
 
                 list.Add(record);
                 SaveOrders(list);
-                return $"{{\"ok\":true,\"order_id\":{nextId},\"daily_num\":{dailyNum},\"total\":{total}}}";
+               return $"{{\"ok\":true,\"order_id\":{nextId},\"daily_num\":\"{dailyNumStr}\",\"total\":{total}}}";
             }
         }
 
