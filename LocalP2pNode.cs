@@ -84,6 +84,154 @@ namespace UfeiPos
                 catch { break; }
             }
         }
+               private async Task HandleRequestAsync(HttpListenerContext ctx)
+        {
+            var req = ctx.Request;
+            var resp = ctx.Response;
+            resp.AddHeader("Access-Control-Allow-Origin", "*");
+            resp.AddHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+            resp.AddHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+
+            if (req.HttpMethod == "OPTIONS")
+            {
+                resp.StatusCode = 200;
+                resp.Close();
+                return;
+            }
+
+            string path = req.Url?.AbsolutePath ?? "";
+            string body = "";
+            if (req.HasEntityBody)
+            {
+                using var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
+                body = await reader.ReadToEndAsync();
+            }
+
+            string jsonOut = "{\"ok\":true}";
+            try
+            {
+                if (path.EndsWith("/p2p/ping"))
+                {
+                    jsonOut = "{\"ok\":true,\"role\":\"master\"}";
+                }
+                else if (path.EndsWith("/p2p/chat") || path.EndsWith("/ff-pos/v1/chat"))
+                {
+                    lock (_lock)
+                    {
+                        if (req.HttpMethod == "POST" && !string.IsNullOrWhiteSpace(body))
+                        {
+                            var obj = JsonNode.Parse(body)?.AsObject();
+                            string text = obj?["text"]?.ToString().Trim() ?? "";
+                            if (!string.IsNullOrEmpty(text))
+                            {
+                                _chatMessages.Add(new JsonObject
+                                {
+                                    ["id"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                    ["sender"] = obj?["sender"]?.ToString() ?? "Касса",
+                                    ["text"] = text,
+                                    ["time"] = DateTime.Now.ToString("HH:mm")
+                                });
+                                if (_chatMessages.Count > 50) _chatMessages.RemoveAt(0);
+                            }
+                            jsonOut = "{\"ok\":true}";
+                        }
+                        else
+                        {
+                            var arr = new JsonArray();
+                            foreach (var m in _chatMessages) arr.Add(JsonNode.Parse(m.ToJsonString()));
+                            jsonOut = arr.ToJsonString();
+                        }
+                    }
+                }
+                else if (path.EndsWith("/ff-pos/v1/menu"))
+                {
+                    jsonOut = File.Exists(_menuFile) ? await File.ReadAllTextAsync(_menuFile) : "[]";
+                }
+                else if (path.EndsWith("/ff-pos/v1/promotions"))
+                {
+                    jsonOut = "[]";
+                }
+                else if (path.EndsWith("/ff-pos/v1/kitchen/orders") || path.EndsWith("/ff-pos/v1/kitchen"))
+                {
+                    var all = LoadOrders();
+                    var active = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is not JsonObject o) continue;
+                        string st = o["status"]?.ToString() ?? "";
+                        if (st == "new_online" || st == "cooking" || st == "ready")
+                            active.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    var resObj = new JsonObject { ["orders"] = active, ["recipes"] = new JsonObject() };
+                    jsonOut = resObj.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/public-queue"))
+                {
+                    var all = LoadOrders();
+                    var q = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is not JsonObject o) continue;
+                        string st = o["status"]?.ToString() ?? "";
+                        if (st == "cooking" || st == "ready" || st == "delivering")
+                            q.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    jsonOut = q.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/online-orders"))
+                {
+                    var all = LoadOrders();
+                    var onl = new JsonArray();
+                    foreach (var item in all)
+                    {
+                        if (item is JsonObject o && (o["status"]?.ToString() ?? "") == "new_online")
+                            onl.Add(JsonNode.Parse(o.ToJsonString()));
+                    }
+                    jsonOut = onl.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/history"))
+                {
+                    var all = LoadOrders();
+                    var rev = new JsonArray();
+                    for (int i = all.Count - 1; i >= 0; i--)
+                        if (all[i] != null) rev.Add(JsonNode.Parse(all[i]!.ToJsonString()));
+                    jsonOut = rev.ToJsonString();
+                }
+                else if (path.EndsWith("/ff-pos/v1/checkout") && req.HttpMethod == "POST")
+                {
+                    jsonOut = HandleLocalCheckout(body);
+                }
+                else if (path.EndsWith("/ff-pos/v1/kitchen/status") && req.HttpMethod == "POST")
+                {
+                    var obj = JsonNode.Parse(body)?.AsObject();
+                    int oid = obj?["order_id"]?.GetValue<int>() ?? 0;
+                    string newSt = obj?["status"]?.ToString() ?? "";
+                    lock (_lock)
+                    {
+                        var all = LoadOrders();
+                        foreach (var item in all)
+                        {
+                            if (item is JsonObject o && (o["id"]?.GetValue<int>() ?? 0) == oid && !string.IsNullOrEmpty(newSt))
+                            {
+                                o["status"] = newSt;
+                                o["status_dirty"] = true;
+                            }
+                        }
+                        SaveOrders(all);
+                    }
+                    jsonOut = "{\"ok\":true}";
+                }
+            }
+            catch { }
+
+            byte[] outBytes = Encoding.UTF8.GetBytes(jsonOut);
+            resp.ContentType = "application/json; charset=utf-8";
+            resp.StatusCode = 200;
+            resp.ContentLength64 = outBytes.Length;
+            await resp.OutputStream.WriteAsync(outBytes);
+            resp.Close();
+        }
+
         private string HandleLocalCheckout(string body)
         {
             var reqObj = JsonNode.Parse(body)?.AsObject() ?? new JsonObject();
