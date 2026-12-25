@@ -193,6 +193,14 @@ namespace UfeiPos
             }
         }
         private async Task MonitorInternetLoopAsync()
+    if (ok && !_isRealOnline && _webView?.CoreWebView2 != null)
+{
+    BeginInvoke(new Action(() =>
+    {
+        try { NavigateToApp(GetSavedBaseUrl()); } catch { }
+    }));
+}
+
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
             using var http = new HttpClient(handler);
