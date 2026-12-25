@@ -143,61 +143,49 @@ namespace UfeiPos
                 WindowState = FormWindowState.Normal;
             }
         }
-        private async Task InitAsync()
+               private async Task InjectP2pBridgeAsync()
         {
-            string baseUrl = GetSavedBaseUrl();
-            if (string.IsNullOrWhiteSpace(baseUrl))
-            {
-                baseUrl = PromptServerUrl("https://ufei.ru") ?? "https://ufei.ru";
-                File.WriteAllText(_urlFile, baseUrl);
+            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+            string onlineStr = _isRealOnline ? "true" : "false";
+            string js = $$"""
+(function(){
+    if(window.__ufeiWinP2pInstalled) return;
+    window.__ufeiWinP2pInstalled = true;
+    window.__ufeiRealOnline = {{onlineStr}};
+    window.__ufeiP2pBase = '{{p2pUrl}}';
+    const origFetch = window.fetch;
+    window.fetch = async function(resource, init){
+        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
+        if(urlStr.indexOf('ff-pos/v1') !== -1 && urlStr.indexOf('direct_ping') === -1){
+            const p2pBase = window.__ufeiP2pBase || '';
+            let endpoint = '';
+            const idx = urlStr.indexOf('/ff-pos/v1');
+            if(idx !== -1){
+                endpoint = '/wp-json' + urlStr.substring(idx);
+                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
             }
+            if(window.__ufeiRealOnline === false && p2pBase && endpoint){
+                return origFetch(p2pBase + endpoint, init);
+            }
+            try{
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 2000);
+                const opts = Object.assign({}, init || {}, {signal: ctrl.signal, cache: 'no-store'});
+                const res = await origFetch(resource, opts);
+                clearTimeout(t);
+                if(res && res.ok) return res;
+            }catch(err){}
+            if(p2pBase && endpoint){
+                return origFetch(p2pBase + endpoint, init);
+            }
+        }
+        return origFetch(resource, init);
+    };
+})();
+""";
+            await _webView.ExecuteScriptAsync(js);
+        }
 
-            _ = Task.Run(MonitorInternetLoopAsync);
-
-            try
-            {
-                var options = new CoreWebView2EnvironmentOptions(
-                    "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
-                );
-                string userDataFolder = Path.Combine(_configDir, "WebView2_p2p_" + _rolePath.Trim('/'));
-                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
-
-                await _webView.EnsureCoreWebView2Async(env);
-                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
-                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
-
-                bool serveNextFromCache = false;
-
-                _webView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
-                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
-                {
-                    if (serveNextFromCache && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
-                    {
-                        serveNextFromCache = false;
-                        byte[] bytes = File.ReadAllBytes(_offlineFile);
-                        var ms = new MemoryStream(bytes);
-                        args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
-                            ms, 200, "OK", "Content-Type: text/html; charset=utf-8"
-                        );
-                    }
-                };
-
-                _webView.CoreWebView2.NavigationCompleted += async (_, args) =>
-                {
-                    if (!args.IsSuccess && File.Exists(_offlineFile))
-                    {
-                        serveNextFromCache = true;
-                        _webView.Reload();
-                        return;
-                    }
-
-                    if (args.IsSuccess)
-                    {
-                        await InjectP2pBridgeAsync();
-                        if(urlStr.indexOf('ff-pos/v1') !== -1 && !urlStr.includes(""direct_ping=1"")){{
-                        await Task.Delay(1200);
-                        await CaptureAuthorizedPageAsync();
-                    }
                 };
 
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
