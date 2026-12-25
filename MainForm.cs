@@ -289,4 +289,9 @@ namespace UfeiPos
                 await Task.Delay(1500);
             }
         }
+            prompt.Controls.Add(label); prompt.Controls.Add(textBox); prompt.Controls.Add(okBtn); prompt.AcceptButton = okBtn;
+            return prompt.ShowDialog() == DialogResult.OK ? textBox.Text.Trim() : null;
+        }
+    }
 }
+
