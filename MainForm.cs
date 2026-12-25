@@ -232,7 +232,7 @@ namespace UfeiPos
             }
         }
 
-                private async Task MonitorInternetLoopAsync()
+                        private async Task MonitorInternetLoopAsync()
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
             using var http = new HttpClient(handler);
@@ -253,12 +253,13 @@ namespace UfeiPos
                             if (!u.StartsWith("http")) u = "https://" + u;
                             long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                             var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu?ping=" + ts);
-if (r.IsSuccessStatusCode)
-{
-    string txt = await r.Content.ReadAsStringAsync();
-    ok = txt.TrimStart().StartsWith("[");
-}
-
+                            if (r.IsSuccessStatusCode)
+                            {
+                                string txt = await r.Content.ReadAsStringAsync();
+                                ok = txt.TrimStart().StartsWith("[");
+                            }
+                        }
+                    }
                     catch
                     {
                         ok = false;
@@ -288,6 +289,7 @@ if (r.IsSuccessStatusCode)
                 await Task.Delay(1500);
             }
         }
+
 
         private async Task InjectP2pBridgeAsync()
         {
