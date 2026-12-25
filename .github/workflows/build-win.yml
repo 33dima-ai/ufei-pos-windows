@@ -1,53 +1,53 @@
-name: Build Windows EXEs
+name: Build Ufei Food POS (Windows & Ubuntu)
 
 on:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: windows-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 8
-        uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
 
       - name: Publish all 5 Windows EXEs
         run: |
-          dotnet publish UfeiPos.csproj -c Cashier -r win-x64 -o ./dist
-          dotnet publish UfeiPos.csproj -c Kitchen -r win-x64 -o ./dist
-          dotnet publish UfeiPos.csproj -c Queue   -r win-x64 -o ./dist
-          dotnet publish UfeiPos.csproj -c Courier -r win-x64 -o ./dist
-          dotnet publish UfeiPos.csproj -c Client  -r win-x64 -o ./dist
+          New-Item -ItemType Directory -Force -Path out
+          $apps = @("UfeiFood-Cashier", "UfeiFood-Kitchen", "UfeiFood-Queue", "UfeiFood-Courier", "UfeiFood-Client")
+          foreach ($app in $apps) {
+            dotnet publish UfeiPos.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:AssemblyName=$app -o out\$app
+            Copy-Item "out\$app\$app.exe" "out\"
+            Remove-Item -Recurse -Force "out\$app"
+          }
 
-      - name: Upload Windows EXEs
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: UfeiFood-Windows-EXEs    build-linux:
+          name: UfeiFood-Windows-EXEs
+          path: out\
+
+  build-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
       - name: Build Linux binaries
         run: |
           mkdir -p out-linux
-          for app in UfeiFood-Cashier UfeiFood-Kitchen UfeiFood-Queue UfeiFood-Courier; do
+          for app in UfeiFood-Cashier UfeiFood-Kitchen UfeiFood-Queue UfeiFood-Courier UfeiFood-Client; do
             dotnet publish linux/UfeiPosLinux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:AssemblyName=$app -o out-linux/$app
             cp out-linux/$app/$app out-linux/
             rm -rf out-linux/$app
           done
           chmod +x out-linux/*
+
       - uses: actions/upload-artifact@v4
         with:
           name: UfeiFoodPOS-Ubuntu-Linux
           path: out-linux/
-
-          path: ./dist/*.exe
