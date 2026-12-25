@@ -167,7 +167,7 @@ namespace UfeiPos
                 Close();
             }
         }
-        private async Task MonitorInternetLoopAsync()
+        private async Task (StartsWith("[")
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
             using var http = new HttpClient(handler);
