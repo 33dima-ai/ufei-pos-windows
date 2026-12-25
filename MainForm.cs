@@ -194,7 +194,7 @@ namespace UfeiPos
                     if (args.IsSuccess)
                     {
                         await InjectP2pBridgeAsync();
-                        if(urlStr.indexOf('ff-pos/v1') !== -1 && urlStr.indexOf('direct_ping=1') === -1){{
+                        if(urlStr.indexOf('ff-pos/v1') !== -1 && !urlStr.includes(""direct_ping=1"")){{
                         await Task.Delay(1200);
                         await CaptureAuthorizedPageAsync();
                     }
