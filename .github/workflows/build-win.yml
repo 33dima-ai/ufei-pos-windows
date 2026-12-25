@@ -36,7 +36,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-            - name: Build Linux binaries
+
+      - name: Build Linux binaries
         run: |
           mkdir -p out-linux tmp-linux
           for app in UfeiFood-Cashier UfeiFood-Kitchen UfeiFood-Queue UfeiFood-Courier UfeiFood-Client; do
@@ -44,7 +45,6 @@ jobs:
             cp tmp-linux/$app/$app out-linux/
           done
           chmod +x out-linux/*
-
 
       - uses: actions/upload-artifact@v4
         with:
