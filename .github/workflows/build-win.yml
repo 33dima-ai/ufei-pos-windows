@@ -29,5 +29,25 @@ jobs:
       - name: Upload Windows EXEs
         uses: actions/upload-artifact@v4
         with:
-          name: UfeiFood-Windows-EXEs
+          name: UfeiFood-Windows-EXEs    build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Linux binaries
+        run: |
+          mkdir -p out-linux
+          for app in UfeiFood-Cashier UfeiFood-Kitchen UfeiFood-Queue UfeiFood-Courier; do
+            dotnet publish linux/UfeiPosLinux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:AssemblyName=$app -o out-linux/$app
+            cp out-linux/$app/$app out-linux/
+            rm -rf out-linux/$app
+          done
+          chmod +x out-linux/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UfeiFoodPOS-Ubuntu-Linux
+          path: out-linux/
+
           path: ./dist/*.exe
