@@ -37,15 +37,15 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Build Linux binaries
+            - name: Build Linux binaries
         run: |
-          mkdir -p out-linux
+          mkdir -p out-linux tmp-linux
           for app in UfeiFood-Cashier UfeiFood-Kitchen UfeiFood-Queue UfeiFood-Courier UfeiFood-Client; do
-            dotnet publish linux/UfeiPosLinux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:AssemblyName=$app -o out-linux/$app
-            cp out-linux/$app/$app out-linux/
-            rm -rf out-linux/$app
+            dotnet publish linux/UfeiPosLinux.csproj -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:AssemblyName=$app -o tmp-linux/$app
+            cp tmp-linux/$app/$app out-linux/
           done
           chmod +x out-linux/*
+
 
       - uses: actions/upload-artifact@v4
         with:
