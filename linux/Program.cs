@@ -156,7 +156,8 @@ namespace UfeiPos
                     "setTimeout(function(){if(window.__ufeiRealOnline&&!document.querySelector('input[name=\"ff_pin_input\"]'))window.external.sendMessage('CACHE_HTML:'+document.documentElement.outerHTML);},2500);" +
                     "}})();";
 
-                try { _window?.Invoke(() => _window.Evaluate(script)); } catch { }
+                try { _window?.SendWebMessage("STATE|" + flag + "|" + p2pUrl + "|" + savedUrl); } catch { }
+
                 await Task.Delay(2000);
             }
         }
