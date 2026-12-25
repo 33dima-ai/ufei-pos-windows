@@ -157,16 +157,25 @@ namespace UfeiPos
 
                 NavigateToApp(baseUrl);
             }
-            catch (Exception)
+                        catch (Exception)
             {
-                var res = MessageBox.Show("На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.", _appTitle, MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+                var res = MessageBox.Show(
+                    "На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.",
+                    _appTitle,
+                    MessageBoxButtons.OKCancel,
+                    MessageBoxIcon.Warning
+                );
                 if (res == DialogResult.OK)
                 {
-                    Process.Start(new ProcessStartInfo { FileName = "https://microsoft.com", UseShellExecute = true });
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "https://microsoft.com",
+                        UseShellExecute = true
+                    });
                 }
                 Close();
             }
-        }
+
         private async Task (StartsWith("[")
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
