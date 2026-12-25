@@ -25,6 +25,7 @@ namespace UfeiPos
         private readonly LocalP2pNode _p2pNode;
         private bool _isFullscreen = false;
         private bool _isRealOnline = false;
+        private bool _loadedFromOfflineCache = false;
 
         public MainForm(string rolePath, string appTitle)
         {
@@ -155,6 +156,7 @@ namespace UfeiPos
                     if (serveNextFromCache && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
                     {
                         serveNextFromCache = false;
+                        _loadedFromOfflineCache = true;
                         byte[] bytes = File.ReadAllBytes(_offlineFile);
                         var ms = new MemoryStream(bytes);
                         args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(ms, 200, "OK", "Content-Type: text/html; charset=utf-8");
@@ -172,8 +174,11 @@ namespace UfeiPos
                     if (args.IsSuccess)
                     {
                         await InjectP2pBridgeAsync();
-                        await Task.Delay(1200);
-                        await CaptureAuthorizedPageAsync();
+                        if (!_loadedFromOfflineCache)
+                        {
+                            await Task.Delay(1200);
+                            await CaptureAuthorizedPageAsync();
+                        }
                     }
                 };
 
@@ -192,15 +197,8 @@ namespace UfeiPos
                 Close();
             }
         }
-        private async Task MonitorInternetLoopAsync()
-    if (ok && !_isRealOnline && _webView?.CoreWebView2 != null)
-{
-    BeginInvoke(new Action(() =>
-    {
-        try { NavigateToApp(GetSavedBaseUrl()); } catch { }
-    }));
-}
 
+        private async Task MonitorInternetLoopAsync()
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
             using var http = new HttpClient(handler);
@@ -231,8 +229,10 @@ namespace UfeiPos
                     catch { ok = false; }
                 }
 
+                bool cameBackOnline = ok && (!_isRealOnline || _loadedFromOfflineCache);
                 _isRealOnline = ok;
                 string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+
                 try
                 {
                     if (_webView?.CoreWebView2 != null)
@@ -241,6 +241,12 @@ namespace UfeiPos
                         {
                             try
                             {
+                                if (cameBackOnline && _loadedFromOfflineCache)
+                                {
+                                    _loadedFromOfflineCache = false;
+                                    NavigateToApp(GetSavedBaseUrl());
+                                    return;
+                                }
                                 string flag = ok ? "true" : "false";
                                 await _webView.ExecuteScriptAsync("window.__ufeiRealOnline=" + flag + ";window.__ufeiApiFailed=" + (!ok ? "true" : "false") + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();");
                             }
@@ -252,7 +258,6 @@ namespace UfeiPos
                 await Task.Delay(1500);
             }
         }
-
         private async Task InjectP2pBridgeAsync()
         {
             string p2pUrl = _p2pNode.DiscoveredMasterUrl;
@@ -295,6 +300,7 @@ namespace UfeiPos
 """;
             await _webView.ExecuteScriptAsync(js);
         }
+
         private async Task CaptureAuthorizedPageAsync()
         {
             try
@@ -329,6 +335,7 @@ namespace UfeiPos
 
         private void NavigateToApp(string baseUrl)
         {
+            _loadedFromOfflineCache = false;
             string cleanBase = baseUrl.Trim().TrimEnd('/');
             if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://")) cleanBase = "https://" + cleanBase;
             _webView.Source = new Uri(cleanBase + _rolePath);
