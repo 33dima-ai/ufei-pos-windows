@@ -143,49 +143,60 @@ namespace UfeiPos
                 WindowState = FormWindowState.Normal;
             }
         }
-               private async Task InjectP2pBridgeAsync()
+        private async Task InitAsync()
         {
-            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
-            string onlineStr = _isRealOnline ? "true" : "false";
-            string js = $$"""
-(function(){
-    if(window.__ufeiWinP2pInstalled) return;
-    window.__ufeiWinP2pInstalled = true;
-    window.__ufeiRealOnline = {{onlineStr}};
-    window.__ufeiP2pBase = '{{p2pUrl}}';
-    const origFetch = window.fetch;
-    window.fetch = async function(resource, init){
-        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
-        if(urlStr.indexOf('ff-pos/v1') !== -1 && urlStr.indexOf('direct_ping') === -1){
-            const p2pBase = window.__ufeiP2pBase || '';
-            let endpoint = '';
-            const idx = urlStr.indexOf('/ff-pos/v1');
-            if(idx !== -1){
-                endpoint = '/wp-json' + urlStr.substring(idx);
-                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
+            string baseUrl = GetSavedBaseUrl();
+            if (string.IsNullOrWhiteSpace(baseUrl))
+            {
+                baseUrl = PromptServerUrl("https://ufei.ru") ?? "https://ufei.ru";
+                File.WriteAllText(_urlFile, baseUrl);
             }
-            if(window.__ufeiRealOnline === false && p2pBase && endpoint){
-                return origFetch(p2pBase + endpoint, init);
-            }
-            try{
-                const ctrl = new AbortController();
-                const t = setTimeout(() => ctrl.abort(), 2000);
-                const opts = Object.assign({}, init || {}, {signal: ctrl.signal, cache: 'no-store'});
-                const res = await origFetch(resource, opts);
-                clearTimeout(t);
-                if(res && res.ok) return res;
-            }catch(err){}
-            if(p2pBase && endpoint){
-                return origFetch(p2pBase + endpoint, init);
-            }
-        }
-        return origFetch(resource, init);
-    };
-})();
-""";
-            await _webView.ExecuteScriptAsync(js);
-        }
 
+            _ = Task.Run(MonitorInternetLoopAsync);
+
+            try
+            {
+                var options = new CoreWebView2EnvironmentOptions(
+                    "--allow-running-insecure-content --ignore-certificate-errors --kiosk-printing"
+                );
+                string userDataFolder = Path.Combine(_configDir, "WebView2_p2p_" + _rolePath.Trim('/'));
+                var env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
+
+                await _webView.EnsureCoreWebView2Async(env);
+                _webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+                _webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
+
+                bool serveNextFromCache = false;
+
+                _webView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Document);
+                _webView.CoreWebView2.WebResourceRequested += (_, args) =>
+                {
+                    if (serveNextFromCache && File.Exists(_offlineFile) && args.Request.Uri.Contains(_rolePath))
+                    {
+                        serveNextFromCache = false;
+                        byte[] bytes = File.ReadAllBytes(_offlineFile);
+                        var ms = new MemoryStream(bytes);
+                        args.Response = _webView.CoreWebView2.Environment.CreateWebResourceResponse(
+                            ms, 200, "OK", "Content-Type: text/html; charset=utf-8"
+                        );
+                    }
+                };
+
+                _webView.CoreWebView2.NavigationCompleted += async (_, args) =>
+                {
+                    if (!args.IsSuccess && File.Exists(_offlineFile))
+                    {
+                        serveNextFromCache = true;
+                        _webView.Reload();
+                        return;
+                    }
+
+                    if (args.IsSuccess)
+                    {
+                        await InjectP2pBridgeAsync();
+                        await Task.Delay(1200);
+                        await CaptureAuthorizedPageAsync();
+                    }
                 };
 
                 _webView.CoreWebView2.ContextMenuRequested += (_, args) =>
@@ -221,146 +232,60 @@ namespace UfeiPos
             }
         }
 
-                        private async Task InjectP2pBridgeAsync()
+        private async Task MonitorInternetLoopAsync()
         {
-            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
-            string onlineStr = _isRealOnline ? "true" : "false";
-            string js = $@"
-(function(){{
-    if(window.__ufeiWinP2pInstalled) return;
-    window.__ufeiWinP2pInstalled = true;
-    window.__ufeiRealOnline = {onlineStr};
-    window.__ufeiP2pBase = '{p2pUrl}';
-    const origFetch = window.fetch;
-    window.fetch = async function(resource, init){{
-        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
-        if(urlStr.indexOf('ff-pos/v1') !== -1 && urlStr.indexOf('direct_ping') === -1){{
-            const p2pBase = window.__ufeiP2pBase || '';
-            let endpoint = '';
-            const idx = urlStr.indexOf('/ff-pos/v1');
-            if(idx !== -1){{
-                endpoint = '/wp-json' + urlStr.substring(idx);
-                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
-            }}
-            if(window.__ufeiRealOnline === false && p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-            try{{
-                const ctrl = new AbortController();
-                const t = setTimeout(() => ctrl.abort(), 2000);
-                const opts = Object.assign({{}}, init || {{}}, {{signal: ctrl.signal, cache: 'no-store'}});
-                const res = await origFetch(resource, opts);
-                clearTimeout(t);
-                if(res && res.ok) return res;
-            }}catch(err){{}}
-            if(p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-        }}
-        return origFetch(resource, init);
-    }};
-}})();";
-            await _webView.ExecuteScriptAsync(js);
-        }
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
+            using var http = new HttpClient(handler);
+            http.Timeout = TimeSpan.FromMilliseconds(2200);
+            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS/1.0");
+            http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
 
-
-
-        private async Task InjectP2pBridgeAsync()
-        {
-            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
-            string onlineStr = _isRealOnline ? "true" : "false";
-            string js = $@"
-(function(){{
-    if(window.__ufeiWinP2pInstalled) return;
-    window.__ufeiWinP2pInstalled = true;
-    window.__ufeiRealOnline = {onlineStr};
-    window.__ufeiP2pBase = '{p2pUrl}';
-    const origFetch = window.fetch;
-    window.fetch = async function(resource, init){{
-        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
-        if(urlStr.indexOf('ff-pos/v1') !== -1){{
-            const p2pBase = window.__ufeiP2pBase || '';
-            let endpoint = '';
-            const idx = urlStr.indexOf('/ff-pos/v1');
-            if(idx !== -1){{
-                endpoint = '/wp-json' + urlStr.substring(idx);
-                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
-            }}
-            if(window.__ufeiRealOnline === false && p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-            try{{
-                const ctrl = new AbortController();
-                const t = setTimeout(() => ctrl.abort(), 2000);
-                const opts = Object.assign({{}}, init || {{}}, {{signal: ctrl.signal, cache: 'no-store'}});
-                const res = await origFetch(resource, opts);
-                clearTimeout(t);
-                if(res && res.ok) return res;
-            }}catch(err){{}}
-            if(p2pBase && endpoint){{
-                return origFetch(p2pBase + endpoint, init);
-            }}
-        }}
-        return origFetch(resource, init);
-    }};
-}})();";
-            await _webView.ExecuteScriptAsync(js);
-        }
-
-        private async Task CaptureAuthorizedPageAsync()
-        {
-            try
+            while (!IsDisposed)
             {
-                string isPin = await _webView.ExecuteScriptAsync("Boolean(document.querySelector('input[name=\"ff_pin_input\"]'))");
-                if (isPin == "true") return;
-
-                string rawJson = await _webView.ExecuteScriptAsync("document.documentElement.outerHTML");
-                string? html = JsonSerializer.Deserialize<string>(rawJson);
-                if (string.IsNullOrWhiteSpace(html) || !html.Contains("Ufei")) return;
-
-                html = "<!DOCTYPE html>\n" + html;
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
-                var matches = Regex.Matches(html, @"<script[^>]+src=[""']([^""']+)[""'][^>]*>\s*</script>", RegexOptions.IgnoreCase);
-                foreach (Match m in matches)
+                bool ok = false;
+                if (System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
                 {
-                    string src = m.Groups[1].Value;
-                    if (src.Contains("ufei-food-pos"))
+                    try
                     {
-                        try
+                        string u = GetSavedBaseUrl().Trim().TrimEnd('/');
+                        if (!string.IsNullOrEmpty(u))
                         {
-                            string jsCode = await http.GetStringAsync(src);
-                            html = html.Replace(m.Value, "<script>\n" + jsCode + "\n</script>");
+                            if (!u.StartsWith("http")) u = "https://" + u;
+                            long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                            var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu?ping=" + ts);
+                            if (r.IsSuccessStatusCode)
+                            {
+                                string txt = await r.Content.ReadAsStringAsync();
+                                ok = txt.TrimStart().StartsWith("[");
+                            }
                         }
-                        catch { }
+                    }
+                    catch
+                    {
+                        ok = false;
                     }
                 }
-                await File.WriteAllTextAsync(_offlineFile, html, Encoding.UTF8);
+
+                _isRealOnline = ok;
+                string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+                try
+                {
+                    if (_webView?.CoreWebView2 != null)
+                    {
+                        BeginInvoke(new Action(async () =>
+                        {
+                            try
+                            {
+                                string flag = ok ? "true" : "false";
+                                await _webView.ExecuteScriptAsync(
+                                    "window.__ufeiRealOnline=" + flag + ";window.__ufeiApiFailed=" + (!ok ? "true" : "false") + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();"
+                                );
+                            }
+                            catch { }
+                        }));
+                    }
+                }
+                catch { }
+                await Task.Delay(1500);
             }
-            catch { }
         }
-
-        private void NavigateToApp(string baseUrl)
-        {
-            string cleanBase = baseUrl.Trim().TrimEnd('/');
-            if (!cleanBase.StartsWith("http://") && !cleanBase.StartsWith("https://")) cleanBase = "https://" + cleanBase;
-            _webView.Source = new Uri(cleanBase + _rolePath);
-        }
-
-        private string GetSavedBaseUrl() => File.Exists(_urlFile) ? File.ReadAllText(_urlFile).Trim() : "";
-
-        private string? PromptServerUrl(string defaultUrl)
-        {
-            using var prompt = new Form
-            {
-                Width = 420, Height = 195, FormBorderStyle = FormBorderStyle.FixedDialog,
-                Text = _appTitle + " — Настройка сервера", StartPosition = FormStartPosition.CenterScreen,
-                MaximizeBox = false, MinimizeBox = false, BackColor = Color.FromArgb(30, 30, 46), ForeColor = Color.White
-            };
-            var label = new Label { Left = 20, Top = 18, Width = 365, Text = "Введите адрес вашего сайта (например, https://ufei.ru):" };
-            var textBox = new TextBox { Left = 20, Top = 48, Width = 365, Text = string.IsNullOrWhiteSpace(defaultUrl) ? "https://ufei.ru" : defaultUrl, Font = new Font("Segoe UI", 12F) };
-            var okBtn = new Button { Text = "Сохранить и войти", Left = 215, Width = 170, Top = 98, Height = 38, DialogResult = DialogResult.OK, BackColor = Color.FromArgb(40, 167, 69), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font("Segoe UI", 10F, FontStyle.Bold) };
-            prompt.Controls.Add(label); prompt.Controls.Add(textBox); prompt.Controls.Add(okBtn); prompt.AcceptButton = okBtn;
-            return prompt.ShowDialog() == DialogResult.OK ? textBox.Text.Trim() : null;
-        }
-    }
-}
