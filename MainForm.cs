@@ -289,3 +289,4 @@ namespace UfeiPos
                 await Task.Delay(1500);
             }
         }
+}
