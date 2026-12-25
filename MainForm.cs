@@ -233,63 +233,48 @@ namespace UfeiPos
             }
         }
 
-                        private async Task MonitorInternetLoopAsync()
+                        private async Task InjectP2pBridgeAsync()
         {
-            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
-            using var http = new HttpClient(handler);
-            http.Timeout = TimeSpan.FromMilliseconds(2200);
-            http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS/1.0");
-            http.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true, NoStore = true };
-
-            while (!IsDisposed)
-            {
-                bool ok = false;
-                if (System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
-                {
-                    try
-                    {
-                        string u = GetSavedBaseUrl().Trim().TrimEnd('/');
-                        if (!string.IsNullOrEmpty(u))
-                        {
-                            if (!u.StartsWith("http")) u = "https://" + u;
-                            long ts = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                            var r = await http.GetAsync(u + "/wp-json/ff-pos/v1/menu?ping=" + ts);
-                            if (r.IsSuccessStatusCode)
-                            {
-                                string txt = await r.Content.ReadAsStringAsync();
-                                ok = txt.TrimStart().StartsWith("[");
-                            }
-                        }
-                    }
-                    catch
-                    {
-                        ok = false;
-                    }
-                }
-
-                _isRealOnline = ok;
-                string p2pUrl = _p2pNode.DiscoveredMasterUrl;
-                try
-                {
-                    if (_webView?.CoreWebView2 != null)
-                    {
-                        BeginInvoke(new Action(async () =>
-                        {
-                            try
-                            {
-                                string flag = ok ? "true" : "false";
-                                await _webView.ExecuteScriptAsync(
-                                    "window.__ufeiRealOnline=" + flag + ";window.__ufeiApiFailed=" + (!ok ? "true" : "false") + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();"
-                                );
-                            }
-                            catch { }
-                        }));
-                    }
-                }
-                catch { }
-                await Task.Delay(1500);
-            }
+            string p2pUrl = _p2pNode.DiscoveredMasterUrl;
+            string onlineStr = _isRealOnline ? "true" : "false";
+            string js = $@"
+(function(){{
+    if(window.__ufeiWinP2pInstalled) return;
+    window.__ufeiWinP2pInstalled = true;
+    window.__ufeiRealOnline = {onlineStr};
+    window.__ufeiP2pBase = '{p2pUrl}';
+    const origFetch = window.fetch;
+    window.fetch = async function(resource, init){{
+        const urlStr = (typeof resource === 'string') ? resource : (resource && resource.url ? resource.url : '');
+        if(urlStr.indexOf('ff-pos/v1') !== -1 && urlStr.indexOf('direct_ping') === -1){{
+            const p2pBase = window.__ufeiP2pBase || '';
+            let endpoint = '';
+            const idx = urlStr.indexOf('/ff-pos/v1');
+            if(idx !== -1){{
+                endpoint = '/wp-json' + urlStr.substring(idx);
+                if(endpoint.indexOf('?') === -1 && endpoint.indexOf('&') !== -1) endpoint = endpoint.replace('&','?');
+            }}
+            if(window.__ufeiRealOnline === false && p2pBase && endpoint){{
+                return origFetch(p2pBase + endpoint, init);
+            }}
+            try{{
+                const ctrl = new AbortController();
+                const t = setTimeout(() => ctrl.abort(), 2000);
+                const opts = Object.assign({{}}, init || {{}}, {{signal: ctrl.signal, cache: 'no-store'}});
+                const res = await origFetch(resource, opts);
+                clearTimeout(t);
+                if(res && res.ok) return res;
+            }}catch(err){{}}
+            if(p2pBase && endpoint){{
+                return origFetch(p2pBase + endpoint, init);
+            }}
+        }}
+        return origFetch(resource, init);
+    }};
+}})();";
+            await _webView.ExecuteScriptAsync(js);
         }
+
 
 
         private async Task InjectP2pBridgeAsync()
