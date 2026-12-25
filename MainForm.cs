@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Net.Http;
@@ -52,13 +51,43 @@ namespace UfeiPos
             KeyPreview = true;
 
             var topStrip = new Panel { Dock = DockStyle.Top, Height = 28, BackColor = Color.FromArgb(20, 20, 30) };
-            var titleLbl = new Label { Text = "  " + _appTitle, ForeColor = Color.FromArgb(180, 180, 200), Font = new Font("Segoe UI", 9F, FontStyle.Bold), AutoSize = false, Width = 300, Height = 28, TextAlign = ContentAlignment.MiddleLeft, Dock = DockStyle.Left };
+            var titleLbl = new Label
+            {
+                Text = "  " + _appTitle,
+                ForeColor = Color.FromArgb(180, 180, 200),
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                AutoSize = false,
+                Width = 300,
+                Height = 28,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Dock = DockStyle.Left
+            };
 
-            var btnFull = new Button { Text = "⛶ Весь экран", Width = 105, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.White, BackColor = Color.FromArgb(45, 45, 65), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand };
+            var btnFull = new Button
+            {
+                Text = "⛶ Весь экран",
+                Width = 105,
+                Dock = DockStyle.Right,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.White,
+                BackColor = Color.FromArgb(45, 45, 65),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
             btnFull.FlatAppearance.BorderSize = 0;
             btnFull.Click += (_, _) => ToggleFullscreen();
 
-            var btnServer = new Button { Text = "⚙️ Адрес сервера", Width = 130, Dock = DockStyle.Right, FlatStyle = FlatStyle.Flat, ForeColor = Color.FromArgb(255, 213, 79), BackColor = Color.FromArgb(45, 45, 65), Font = new Font("Segoe UI", 8.5F, FontStyle.Bold), Cursor = Cursors.Hand };
+            var btnServer = new Button
+            {
+                Text = "⚙️ Адрес сервера",
+                Width = 130,
+                Dock = DockStyle.Right,
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.FromArgb(255, 213, 79),
+                BackColor = Color.FromArgb(45, 45, 65),
+                Font = new Font("Segoe UI", 8.5F, FontStyle.Bold),
+                Cursor = Cursors.Hand
+            };
             btnServer.FlatAppearance.BorderSize = 0;
             btnServer.Click += (_, _) => ChangeServerUrl();
 
@@ -157,26 +186,13 @@ namespace UfeiPos
 
                 NavigateToApp(baseUrl);
             }
-                        catch (Exception)
+            catch (Exception)
             {
-                var res = MessageBox.Show(
-                    "На этом компьютере не установлен компонент Microsoft Edge WebView2 Runtime.\nНажмите «ОК», чтобы открыть страницу его загрузки.",
-                    _appTitle,
-                    MessageBoxButtons.OKCancel,
-                    MessageBoxIcon.Warning
-                );
-                if (res == DialogResult.OK)
-                {
-                    Process.Start(new ProcessStartInfo
-                    {
-                        FileName = "https://microsoft.com",
-                        UseShellExecute = true
-                    });
-                }
+                MessageBox.Show("Не установлен Microsoft Edge WebView2 Runtime.", _appTitle);
                 Close();
             }
-
-        private async Task (StartsWith("[")
+        }
+        private async Task MonitorInternetLoopAsync()
         {
             var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
             using var http = new HttpClient(handler);
