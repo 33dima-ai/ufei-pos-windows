@@ -198,17 +198,21 @@ namespace UfeiPos
             }
         }
 
-        private async Task MonitorInternetLoopAsync()
+              private async Task MonitorInternetLoopAsync()
         {
-            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
             using var http = new HttpClient(handler);
-            http.Timeout = TimeSpan.FromMilliseconds(2200);
+            http.Timeout = TimeSpan.FromSeconds(5);
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS/1.0");
             http.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
 
+            int failCount = 0;
+            int successCount = 0;
+            bool stableOnline = true;
+
             while (!IsDisposed)
             {
-                bool ok = false;
+                bool pingOk = false;
                 if (NetworkInterface.GetIsNetworkAvailable())
                 {
                     try
@@ -222,15 +226,28 @@ namespace UfeiPos
                             if (r.IsSuccessStatusCode)
                             {
                                 string txt = await r.Content.ReadAsStringAsync();
-                                ok = txt.TrimStart().StartsWith("[");
+                                pingOk = txt.TrimStart().StartsWith("[");
                             }
                         }
                     }
-                    catch { ok = false; }
+                    catch { pingOk = false; }
                 }
 
-                bool cameBackOnline = ok && (!_isRealOnline || _loadedFromOfflineCache);
-                _isRealOnline = ok;
+                if (pingOk)
+                {
+                    failCount = 0;
+                    successCount++;
+                    if (successCount >= 2) stableOnline = true;
+                }
+                else
+                {
+                    successCount = 0;
+                    failCount++;
+                    if (failCount >= 3) stableOnline = false;
+                }
+
+                bool switchedToOnline = stableOnline && !_isRealOnline;
+                _isRealOnline = stableOnline;
                 string p2pUrl = _p2pNode.DiscoveredMasterUrl;
 
                 try
@@ -241,21 +258,27 @@ namespace UfeiPos
                         {
                             try
                             {
-                                if (cameBackOnline && _loadedFromOfflineCache)
+                                if (switchedToOnline && _loadedFromOfflineCache)
                                 {
                                     _loadedFromOfflineCache = false;
                                     NavigateToApp(GetSavedBaseUrl());
                                     return;
                                 }
-                                string flag = ok ? "true" : "false";
-                                await _webView.ExecuteScriptAsync("window.__ufeiRealOnline=" + flag + ";window.__ufeiApiFailed=" + (!ok ? "true" : "false") + ";window.__ufeiP2pBase='" + p2pUrl + "';if(typeof updateNetBadge==='function')updateNetBadge();");
+                                string flag = stableOnline ? "true" : "false";
+                                string failFlag = (!stableOnline) ? "true" : "false";
+                                await _webView.ExecuteScriptAsync(
+                                    "window.__ufeiRealOnline=" + flag +
+                                    ";window.__ufeiApiFailed=" + failFlag +
+                                    ";window.__ufeiP2pBase='" + p2pUrl +
+                                    "';if(typeof updateNetBadge==='function')updateNetBadge();"
+                                );
                             }
                             catch { }
                         }));
                     }
                 }
                 catch { }
-                await Task.Delay(1500);
+                await Task.Delay(3000);
             }
         }
         private async Task InjectP2pBridgeAsync()
