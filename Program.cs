@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Windows.Forms;
 
 namespace UfeiPos
@@ -6,28 +7,40 @@ namespace UfeiPos
     internal static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             ApplicationConfiguration.Initialize();
 
-#if ROLE_KITCHEN
-            string rolePath = "/kitchen";
-            string appTitle = "Ufei Food: Кухня";
-#elif ROLE_QUEUE
-            string rolePath = "/queue";
-            string appTitle = "Ufei Food: Очередь";
-#elif ROLE_COURIER
-            string rolePath = "/courier";
-            string appTitle = "Ufei Food: Курьер";
-#elif ROLE_CLIENT
-            string rolePath = "/app";
-            string appTitle = "Ufei Food: Меню";
-#else
-            string rolePath = "/pos";
-            string appTitle = "Ufei Food: Касса";
-#endif
+            string procPath = Environment.ProcessPath ?? AppDomain.CurrentDomain.FriendlyName;
+            string fileName = Path.GetFileNameWithoutExtension(procPath).ToLowerInvariant();
+            string argStr = string.Join(" ", args).ToLowerInvariant();
+            string combined = fileName + " " + argStr;
 
-            Application.Run(new MainForm(rolePath, appTitle));
+            string rolePath = "/pos";
+            string title = "Ufei Food POS — Касса";
+
+            if (combined.Contains("kitchen"))
+            {
+                rolePath = "/kitchen";
+                title = "Ufei Food POS — Кухня";
+            }
+            else if (combined.Contains("queue"))
+            {
+                rolePath = "/queue";
+                title = "Ufei Food POS — Очередь";
+            }
+            else if (combined.Contains("courier"))
+            {
+                rolePath = "/courier";
+                title = "Ufei Food POS — Курьер";
+            }
+            else if (combined.Contains("client"))
+            {
+                rolePath = "/app";
+                title = "Ufei Food — Меню покупателя";
+            }
+
+            Application.Run(new MainForm(rolePath, title));
         }
     }
 }
