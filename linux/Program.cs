@@ -23,11 +23,13 @@ namespace UfeiPos
         [STAThread]
         static void Main(string[] args)
         {
-            string exeName = AppDomain.CurrentDomain.FriendlyName.ToLowerInvariant();
-            if (exeName.Contains("kitchen")) { _rolePath = "/kitchen"; _appTitle = "Ufei Food POS — Кухня"; }
-            else if (exeName.Contains("queue")) { _rolePath = "/queue"; _appTitle = "Ufei Food POS — Очередь"; }
-            else if (exeName.Contains("courier")) { _rolePath = "/courier"; _appTitle = "Ufei Food POS — Курьер"; }
-            else if (exeName.Contains("client")) { _rolePath = "/client"; _appTitle = "Ufei Food — Заказ"; }
+                    string procPath = Environment.ProcessPath ?? AppDomain.CurrentDomain.FriendlyName;
+         string exeName = (Path.GetFileNameWithoutExtension(procPath) + " " + string.Join(" ", args)).ToLowerInvariant();
+         if (exeName.Contains("kitchen")) { _rolePath = "/kitchen"; _appTitle = "Ufei Food POS — Кухня"; }
+         else if (exeName.Contains("queue")) { _rolePath = "/queue"; _appTitle = "Ufei Food POS — Очередь"; }
+         else if (exeName.Contains("courier")) { _rolePath = "/courier"; _appTitle = "Ufei Food POS — Курьер"; }
+         else if (exeName.Contains("client")) { _rolePath = "/app"; _appTitle = "Ufei Food — Меню покупателя"; }
+
 
             _configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "UfeiFoodPOS");
             Directory.CreateDirectory(_configDir);
