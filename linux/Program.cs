@@ -23,13 +23,14 @@ namespace UfeiPos
         [STAThread]
         static void Main(string[] args)
         {
-                    string procPath = Environment.ProcessPath ?? AppDomain.CurrentDomain.FriendlyName;
-         string exeName = (Path.GetFileNameWithoutExtension(procPath) + " " + string.Join(" ", args)).ToLowerInvariant();
-         if (exeName.Contains("kitchen")) { _rolePath = "/kitchen"; _appTitle = "Ufei Food POS — Кухня"; }
-         else if (exeName.Contains("queue")) { _rolePath = "/queue"; _appTitle = "Ufei Food POS — Очередь"; }
-         else if (exeName.Contains("courier")) { _rolePath = "/courier"; _appTitle = "Ufei Food POS — Курьер"; }
-         else if (exeName.Contains("client")) { _rolePath = "/app"; _appTitle = "Ufei Food — Меню покупателя"; }
+            Environment.SetEnvironmentVariable("GDK_BACKEND", "x11");
 
+            string procPath = Environment.ProcessPath ?? AppDomain.CurrentDomain.FriendlyName;
+            string exeName = (Path.GetFileNameWithoutExtension(procPath) + " " + string.Join(" ", args)).ToLowerInvariant();
+            if (exeName.Contains("kitchen")) { _rolePath = "/kitchen"; _appTitle = "Ufei Food POS — Кухня"; }
+            else if (exeName.Contains("queue")) { _rolePath = "/queue"; _appTitle = "Ufei Food POS — Очередь"; }
+            else if (exeName.Contains("courier")) { _rolePath = "/courier"; _appTitle = "Ufei Food POS — Курьер"; }
+            else if (exeName.Contains("client")) { _rolePath = "/app"; _appTitle = "Ufei Food — Меню покупателя"; }
 
             _configDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config", "UfeiFoodPOS");
             Directory.CreateDirectory(_configDir);
@@ -46,7 +47,6 @@ namespace UfeiPos
                 .SetTitle(_appTitle)
                 .SetUseOsDefaultSize(false)
                 .SetSize(1280, 800)
-                .Center()
                 .SetResizable(true)
                 .SetDevToolsEnabled(true)
                 .RegisterWebMessageReceivedHandler(OnWebMessage)
@@ -92,17 +92,20 @@ namespace UfeiPos
 
         private static async Task MonitorLoopAsync()
         {
-            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.Zero };
+            var handler = new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(2) };
             using var http = new HttpClient(handler);
-            http.Timeout = TimeSpan.FromMilliseconds(2200);
+            http.Timeout = TimeSpan.FromSeconds(5);
             http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "UfeiFoodPOS-Linux/1.0");
             http.DefaultRequestHeaders.CacheControl = new CacheControlHeaderValue { NoCache = true, NoStore = true };
 
             bool wasOffline = false;
+            int failCount = 0;
+            int successCount = 0;
+            bool stableOnline = true;
 
             while (true)
             {
-                bool ok = false;
+                bool pingOk = false;
                 if (NetworkInterface.GetIsNetworkAvailable())
                 {
                     try
@@ -114,53 +117,43 @@ namespace UfeiPos
                         if (r.IsSuccessStatusCode)
                         {
                             string txt = await r.Content.ReadAsStringAsync();
-                            ok = txt.TrimStart().StartsWith("[");
+                            pingOk = txt.TrimStart().StartsWith("[");
                         }
                     }
-                    catch { ok = false; }
+                    catch { pingOk = false; }
                 }
 
-                if (!ok && File.Exists(_offlineFile) && !wasOffline)
+                if (pingOk)
+                {
+                    failCount = 0;
+                    successCount++;
+                    if (successCount >= 2) stableOnline = true;
+                }
+                else
+                {
+                    successCount = 0;
+                    failCount++;
+                    if (failCount >= 3) stableOnline = false;
+                }
+
+                if (!stableOnline && File.Exists(_offlineFile) && !wasOffline)
                 {
                     wasOffline = true;
                     _window?.Load(new Uri(_offlineFile).AbsoluteUri);
                 }
-                else if (ok && wasOffline)
+                else if (stableOnline && wasOffline)
                 {
                     wasOffline = false;
                     _window?.Load(BuildStartUrl());
                 }
 
-                _isRealOnline = ok;
+                _isRealOnline = stableOnline;
                 string p2pUrl = _p2pNode?.DiscoveredMasterUrl ?? "";
-                string flag = ok ? "true" : "false";
-                string failFlag = (!ok) ? "true" : "false";
+                string flag = stableOnline ? "true" : "false";
                 string savedUrl = GetSavedBaseUrl();
 
-                string script = "(function(){" +
-                    "window.__ufeiRealOnline=" + flag + ";" +
-                    "window.__ufeiApiFailed=" + failFlag + ";" +
-                    "window.__ufeiP2pBase='" + p2pUrl + "';" +
-                    "if(typeof updateNetBadge==='function')updateNetBadge();" +
-                    "if(!window.__ufeiLinuxBridge){" +
-                    "window.__ufeiLinuxBridge=true;" +
-                    "const origFetch=window.fetch;" +
-                    "window.fetch=async function(resource,init){" +
-                    "const urlStr=(typeof resource==='string')?resource:(resource&&resource.url?resource.url:'');" +
-                    "if(urlStr.indexOf('ff-pos/v1')!==-1&&urlStr.indexOf('direct_ping')===-1){" +
-                    "const p2pBase=window.__ufeiP2pBase||'';let endpoint='';const idx=urlStr.indexOf('/ff-pos/v1');" +
-                    "if(idx!==-1){endpoint='/wp-json'+urlStr.substring(idx);if(endpoint.indexOf('?')===-1&&endpoint.indexOf('&')!==-1)endpoint=endpoint.replace('&','?');}" +
-                    "if(window.__ufeiRealOnline===false&&p2pBase&&endpoint)return origFetch(p2pBase+endpoint,init);" +
-                    "try{const ctrl=new AbortController();const t=setTimeout(()=>ctrl.abort(),2000);const opts=Object.assign({},init||{},{signal:ctrl.signal,cache:'no-store'});const res=await origFetch(resource,opts);clearTimeout(t);if(res&&res.ok)return res;}catch(err){}" +
-                    "if(p2pBase&&endpoint)return origFetch(p2pBase+endpoint,init);" +
-                    "}return origFetch(resource,init);};" +
-                    "window.addEventListener('keydown',function(e){if(e.ctrlKey&&e.shiftKey&&e.key.toLowerCase()==='u'){const cur=prompt('Адрес сервера Ufei Food POS:','" + savedUrl + "');if(cur&&cur.trim())window.external.sendMessage('SAVE_URL:'+cur.trim());}});" +
-                    "setTimeout(function(){if(window.__ufeiRealOnline&&!document.querySelector('input[name=\"ff_pin_input\"]'))window.external.sendMessage('CACHE_HTML:'+document.documentElement.outerHTML);},2500);" +
-                    "}})();";
-
                 try { _window?.SendWebMessage("STATE|" + flag + "|" + p2pUrl + "|" + savedUrl); } catch { }
-
-                await Task.Delay(2000);
+                await Task.Delay(3000);
             }
         }
     }
